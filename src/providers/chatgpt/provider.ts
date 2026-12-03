@@ -2,12 +2,15 @@ import type { BrowserManager, Session } from "../../browser/manager.js";
 import { tapResponseStreams, type TapEvent } from "../../browser/stream-tap.js";
 import { toPrompt } from "../../prompt/transcript.js";
 import { EventQueue } from "../../util/event-queue.js";
+import { contextLengthExceeded } from "../errors.js";
 import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.js";
-import { ChatGPTStreamParser } from "./stream-parser.js";
+import { ChatGPTStreamParser, INPUT_TOO_LARGE } from "./stream-parser.js";
 
 const URL = "https://chatgpt.com/";
 /** The streaming reply request (logged-out web app). Not /conversation/prepare etc. */
 const STREAM_URL = /\/conversation(\/updates)?(\?|$)/;
+/** chatgpt.com (logged out) accepts prompts up to roughly 100k characters. */
+const LONG_PROMPT = 100_000;
 const SELECTORS = {
   composer: "textarea[name=prompt]",
   send: "[data-testid=send-button], button[aria-label='Send message']",
@@ -88,7 +91,13 @@ export class ChatGPTProvider implements Provider {
       for (;;) {
         const event = await events.take(this.#timeouts.start, signal, "chatgpt.com to start replying");
         if (event.kind === "open") {
-          if (event.status >= 400) throw new Error(`chatgpt.com rejected the message (HTTP ${event.status}).`);
+          if (event.status >= 400) {
+            // Very long prompts are refused outright with a bare 400.
+            if ((event.status === 400 || event.status === 413) && prompt.length > LONG_PROMPT) {
+              throw contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for chatgpt.com.`);
+            }
+            throw new Error(`chatgpt.com rejected the message (HTTP ${event.status}).`);
+          }
           break;
         }
         if (event.kind === "error") throw new Error(`Couldn't read chatgpt.com's reply: ${event.message}`);
@@ -104,7 +113,10 @@ export class ChatGPTProvider implements Provider {
           : [];
         for (const result of results) {
           if (result.type === "text") yield { type: "text", text: result.text };
-          else if (result.type === "error") throw new Error(result.message);
+          else if (result.type === "error") {
+            if (result.code === INPUT_TOO_LARGE) throw contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for chatgpt.com.`);
+            throw new Error(result.message);
+          }
           else yield { type: "finish", reason: "stop" };
         }
       }
