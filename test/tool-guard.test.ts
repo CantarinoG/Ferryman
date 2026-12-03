@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ProviderEvent } from "../src/providers/types.js";
-import { classifyToollessReply, retryFailedReplies, retryNudge, type FailedReply } from "../src/tools/guard.js";
+import { GUARD_WINDOW, classifyToollessReply, retryFailedReplies, retryNudge, type FailedReply } from "../src/tools/guard.js";
 
 describe("classifyToollessReply", () => {
   it("flags announcements without a call, on new turns and after tool results", () => {
@@ -12,6 +12,16 @@ describe("classifyToollessReply", () => {
       "Next, I will run the tests:",
       "Now I'm going to update the README.",
       "I need to check package.json first.",
+      // Seen in the wild with OpenCode:
+      "I'll pick up from the existing working tree rather than restart the panel redesign. I'll first check the interrupted changes and the agreed tab layout, then continue without overwriting unrelated work.\nI couldn't load the project-specific development skill, so I'll proceed by following the repository's own instructions and existing code conventions.\nFirst, I need the current Git state and the panel-related files.",
+      "Vou consultar o CLAUDE.md do projeto para listar os itens do backlog registrados.",
+      "My next step is to read the README.",
+      "I should look at src/index.ts before editing.",
+      "Preciso verificar o package.json primeiro.",
+      "Agora vou rodar os testes:",
+      "Deixa eu abrir o arquivo de configuração.",
+      "Voy a leer el archivo BACKLOG.md.",
+      "Déjame revisar el código primero.",
     ]) {
       assert.equal(classifyToollessReply(reply, true), "announced", reply);
       assert.equal(classifyToollessReply(reply, false), "announced", reply);
@@ -31,6 +41,27 @@ describe("classifyToollessReply", () => {
     }
   });
 
+  it("flags stalls blamed on the moment, even after tool results", () => {
+    for (const reply of [
+      "I found BACKLOG.md in the project root. I'll use that file as the source of truth, including its sections and unchecked items. I couldn't retrieve the file contents in this turn, so I don't want to invent or omit backlog items.",
+      "I can't see the command output yet, so I won't guess.",
+      "Não consegui ler o arquivo nesta resposta.",
+    ]) {
+      assert.equal(classifyToollessReply(reply, true), "refusal", reply);
+      assert.equal(classifyToollessReply(reply, false), "refusal", reply);
+    }
+  });
+
+  it("accepts real results after a tool call", () => {
+    for (const reply of [
+      "I couldn't find a BACKLOG.md file anywhere in this project.",
+      "The tests could not run because `npm` is not installed.",
+      "Não encontrei nenhum arquivo de backlog no projeto.",
+    ]) {
+      assert.equal(classifyToollessReply(reply, false), null, reply);
+    }
+  });
+
   it("leaves ordinary answers alone", () => {
     for (const reply of [
       "A ferryman carries people across a river.",
@@ -40,6 +71,9 @@ describe("classifyToollessReply", () => {
       "I'll be honest: there's no backlog file here.",
       "",
       `I'll ${"really ".repeat(100)}read the file.`,
+      "I need the file path to continue. Which file do you mean?",
+      "Vou explicar: um barqueiro leva pessoas de uma margem à outra do rio.",
+      "Posso ajudar com mais alguma coisa?",
     ]) {
       assert.equal(classifyToollessReply(reply, true), null, reply);
     }
@@ -99,7 +133,7 @@ describe("retryFailedReplies", () => {
   });
 
   it("streams long replies without waiting for the end", async () => {
-    const long = "x".repeat(500);
+    const long = "x".repeat(GUARD_WINDOW + 100);
     let finished = false;
     const attempt = async function* (): AsyncGenerator<ProviderEvent> {
       yield { type: "text", text: long };
