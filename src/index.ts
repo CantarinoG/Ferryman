@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
+import { BrowserManager } from "./browser/manager.js";
 import { ConfigError, HELP, parseConfig } from "./config.js";
 import { EchoProvider } from "./providers/echo.js";
 import { ProviderRegistry } from "./providers/registry.js";
@@ -23,7 +24,8 @@ function main(): void {
   if (parsed.kind === "help") return void console.log(HELP);
   if (parsed.kind === "version") return void console.log(pkg.version);
 
-  const { host, port } = parsed.config;
+  const { host, port, headless } = parsed.config;
+  const browser = new BrowserManager({ headless });
   const registry = new ProviderRegistry().register(new EchoProvider());
   const app = createApp(registry);
 
@@ -45,7 +47,10 @@ function main(): void {
     closing = true;
     console.log("\nShutting down...");
     server.close();
-    void registry.close().finally(() => process.exit(0));
+    void registry
+      .close()
+      .then(() => browser.close())
+      .finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
