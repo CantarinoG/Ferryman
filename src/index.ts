@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import { BrowserManager } from "./browser/manager.js";
 import { ConfigError, HELP, parseConfig } from "./config.js";
+import { ChatGPTProvider } from "./providers/chatgpt/provider.js";
 import { EchoProvider } from "./providers/echo.js";
 import { ProviderRegistry } from "./providers/registry.js";
 import { createApp } from "./server.js";
@@ -26,7 +27,7 @@ function main(): void {
 
   const { host, port, headless } = parsed.config;
   const browser = new BrowserManager({ headless });
-  const registry = new ProviderRegistry().register(new EchoProvider());
+  const registry = new ProviderRegistry().register(new EchoProvider()).register(new ChatGPTProvider(browser));
   const app = createApp(registry);
 
   const server = serve({ fetch: app.fetch, hostname: host, port }, (info: AddressInfo) => {
