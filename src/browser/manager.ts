@@ -1,4 +1,5 @@
-import type { Browser, Page } from "playwright-core";
+import { fileURLToPath } from "node:url";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 
 export interface BrowserOptions {
   /** Run without a visible window. */
@@ -7,6 +8,18 @@ export interface BrowserOptions {
 
 /** Starts a browser. Swappable so tests can use a fake or a different engine. */
 export type Launcher = (options: BrowserOptions) => Promise<Browser>;
+
+/** Starts a browser on a saved profile (cookies, logins). Swappable like Launcher. */
+export type ProfileLauncher = (options: BrowserOptions & { profileDir: string }) => Promise<BrowserContext>;
+
+/**
+ * Where saved login profiles live: FERRYMAN_PROFILES, or `profiles/` in the
+ * Ferryman folder (git-ignored). One subfolder per site.
+ */
+export function profileDir(site: string, env: NodeJS.ProcessEnv = process.env): string {
+  const root = env.FERRYMAN_PROFILES || fileURLToPath(new URL("../../profiles/", import.meta.url));
+  return `${root.replace(/[\\/]+$/, "")}/${site}`;
+}
 
 /** Desktop-sized viewport: smaller windows get mobile layouts on most chat sites. */
 export const DESKTOP_VIEWPORT = { width: 1366, height: 900 } as const;
@@ -32,6 +45,13 @@ export const camoufoxLauncher: Launcher = async ({ headless }) => {
   return Camoufox({ headless, main_world_eval: true });
 };
 
+/** Like camoufoxLauncher, but keeps cookies and logins in `profileDir`. */
+export const camoufoxProfileLauncher: ProfileLauncher = async ({ headless, profileDir }) => {
+  const { Camoufox, listInstalled } = await import("camoufox");
+  if (listInstalled().length === 0) throw new BrowserNotInstalledError();
+  return Camoufox({ headless, main_world_eval: true, persistent_context: true, user_data_dir: profileDir });
+};
+
 /** An isolated browser context (own cookies/storage) with one page. */
 export interface Session {
   page: Page;
@@ -46,11 +66,14 @@ export interface Session {
  */
 export class BrowserManager {
   #browser: Promise<Browser> | null = null;
+  /** One running browser per saved profile, keyed by profile folder. */
+  #profiles = new Map<string, Promise<BrowserContext>>();
   #closed = false;
 
   constructor(
     private readonly options: BrowserOptions,
     private readonly launch: Launcher = camoufoxLauncher,
+    private readonly launchProfile: ProfileLauncher = camoufoxProfileLauncher,
   ) {}
 
   /** Whether a browser is currently running or starting. */
@@ -58,7 +81,12 @@ export class BrowserManager {
     return this.#browser !== null;
   }
 
-  async newSession(): Promise<Session> {
+  /**
+   * A session in a fresh, empty context, or, with `profile`, a new tab in the
+   * browser running that saved profile (so it shares its logins).
+   */
+  async newSession(options: { profile?: string } = {}): Promise<Session> {
+    if (options.profile) return this.#profileSession(options.profile);
     const browser = await this.#getBrowser();
     const context = await browser.newContext({ viewport: DESKTOP_VIEWPORT });
     try {
@@ -74,7 +102,39 @@ export class BrowserManager {
     this.#closed = true;
     const pending = this.#browser;
     this.#browser = null;
-    if (pending) await pending.then((b) => b.close()).catch(() => {});
+    const profiles = [...this.#profiles.values()];
+    this.#profiles.clear();
+    await Promise.all([
+      pending?.then((b) => b.close()).catch(() => {}),
+      ...profiles.map((p) => p.then((ctx) => ctx.close()).catch(() => {})),
+    ]);
+  }
+
+  async #profileSession(dir: string): Promise<Session> {
+    if (this.#closed) throw new Error("Browser manager is closed.");
+    let launching = this.#profiles.get(dir);
+    if (!launching) {
+      const started = this.launchProfile({ ...this.options, profileDir: dir }).then((ctx) => {
+        ctx.on("close", () => {
+          if (this.#profiles.get(dir) === started) this.#profiles.delete(dir);
+        });
+        return ctx;
+      });
+      started.catch(() => {
+        if (this.#profiles.get(dir) === started) this.#profiles.delete(dir);
+      });
+      this.#profiles.set(dir, started);
+      launching = started;
+    }
+    const ctx = await launching;
+    const page = await ctx.newPage();
+    try {
+      await page.setViewportSize(DESKTOP_VIEWPORT);
+      return { page, close: () => page.close().catch(() => {}) };
+    } catch (err) {
+      await page.close().catch(() => {});
+      throw err;
+    }
   }
 
   #getBrowser(): Promise<Browser> {

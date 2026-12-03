@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
-import type { Browser } from "playwright-core";
-import { BrowserManager, DESKTOP_VIEWPORT, type Launcher } from "../src/browser/manager.js";
+import type { Browser, BrowserContext } from "playwright-core";
+import { BrowserManager, DESKTOP_VIEWPORT, profileDir, type Launcher, type ProfileLauncher } from "../src/browser/manager.js";
 
 /** Minimal stand-in for a Playwright Browser. */
 class FakeBrowser extends EventEmitter {
@@ -96,5 +96,68 @@ describe("BrowserManager", () => {
     const f = fakeLauncher();
     await new BrowserManager({ headless: true }, f.launch).close();
     assert.equal(f.calls(), 0);
+  });
+});
+
+/** Minimal stand-in for a persistent (saved-profile) Playwright BrowserContext. */
+class FakeProfileContext extends EventEmitter {
+  closed = false;
+  pages: Array<{ closed: boolean; viewport: unknown }> = [];
+  async newPage() {
+    const p = { closed: false, viewport: null as unknown };
+    this.pages.push(p);
+    return {
+      setViewportSize: async (v: unknown) => void (p.viewport = v),
+      close: async () => void (p.closed = true),
+    };
+  }
+  async close() {
+    this.closed = true;
+    this.emit("close");
+  }
+}
+
+function fakeProfileLauncher() {
+  const launched: Array<{ dir: string; ctx: FakeProfileContext }> = [];
+  const launch: ProfileLauncher = async ({ profileDir: dir }) => {
+    const ctx = new FakeProfileContext();
+    launched.push({ dir, ctx });
+    return ctx as unknown as BrowserContext;
+  };
+  return { launch, launched };
+}
+
+describe("BrowserManager saved profiles", () => {
+  it("runs one browser per profile and gives each session its own tab", async () => {
+    const f = fakeLauncher();
+    const p = fakeProfileLauncher();
+    const m = new BrowserManager({ headless: true }, f.launch, p.launch);
+    const [a, b] = await Promise.all([m.newSession({ profile: "/x/qwen" }), m.newSession({ profile: "/x/qwen" })]);
+    await m.newSession({ profile: "/x/other" });
+    assert.deepEqual(p.launched.map((l) => l.dir), ["/x/qwen", "/x/other"]);
+    assert.equal(f.calls(), 0, "the plain browser is not started for profile sessions");
+    const qwen = p.launched[0]!.ctx;
+    assert.equal(qwen.pages.length, 2);
+    assert.deepEqual(qwen.pages[0]!.viewport, DESKTOP_VIEWPORT);
+    await a.close();
+    assert.equal(qwen.pages[0]!.closed, true, "closing a session closes only its tab");
+    assert.equal(qwen.closed, false);
+    void b;
+  });
+
+  it("relaunches a profile browser that was closed, and closes all on shutdown", async () => {
+    const p = fakeProfileLauncher();
+    const m = new BrowserManager({ headless: true }, fakeLauncher().launch, p.launch);
+    await m.newSession({ profile: "/x/qwen" });
+    await p.launched[0]!.ctx.close();
+    await m.newSession({ profile: "/x/qwen" });
+    assert.equal(p.launched.length, 2);
+    await m.close();
+    assert.equal(p.launched[1]!.ctx.closed, true);
+  });
+
+  it("keeps profiles in FERRYMAN_PROFILES or the Ferryman folder", () => {
+    assert.equal(profileDir("qwen", { FERRYMAN_PROFILES: "/data/profiles/" }), "/data/profiles/qwen");
+    assert.match(profileDir("qwen", {}).replaceAll("\\", "/"), /\/profiles\/qwen$/);
   });
 });
