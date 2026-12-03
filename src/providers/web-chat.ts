@@ -17,6 +17,7 @@ export const INPUT_TOO_LARGE = "input_too_large";
 
 export type ParseResult =
   | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
   | { type: "done" }
   | { type: "error"; message: string; code?: string };
 
@@ -219,7 +220,7 @@ export class WebChatProvider implements Provider {
         if (event.kind === "error") throw new Error(`Couldn't read ${name}'s reply: ${event.message}`);
         const results = event.kind === "line" ? parser.push(event.line) : event.kind === "close" ? parser.end() : [];
         for (const result of results) {
-          if (result.type === "text") yield { type: "text", text: result.text };
+          if (result.type === "text" || result.type === "reasoning") yield { type: result.type, text: result.text };
           else if (result.type === "error") throw result.code === INPUT_TOO_LARGE ? tooLong() : new Error(result.message);
           else yield { type: "finish", reason: "stop" };
         }

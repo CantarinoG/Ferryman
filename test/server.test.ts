@@ -199,3 +199,37 @@ describe("tool calls", () => {
     assert.equal(chunks.at(-1)?.choices[0]?.finish_reason, "tool_calls");
   });
 });
+
+describe("reasoning", () => {
+  const thinker: Provider = {
+    id: "thinker",
+    models: () => [{ id: "thinker", ownedBy: "test" }],
+    async *chat() {
+      yield { type: "reasoning", text: "Let me think. " };
+      yield { type: "reasoning", text: "Done." };
+      yield { type: "text", text: "Answer" };
+      yield { type: "finish", reason: "stop" };
+    },
+  };
+  const thinkingApp = createApp(new ProviderRegistry().register(thinker));
+  const ask = (stream: boolean) =>
+    thinkingApp.request("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "thinker", stream, messages: [{ role: "user", content: "hi" }] }),
+    });
+
+  it("returns message.reasoning_content when not streaming", async () => {
+    const body = (await (await ask(false)).json()) as { choices: Array<{ message: { content: string; reasoning_content?: string } }> };
+    assert.equal(body.choices[0]!.message.content, "Answer");
+    assert.equal(body.choices[0]!.message.reasoning_content, "Let me think. Done.");
+  });
+
+  it("streams reasoning_content deltas before the answer", async () => {
+    const chunks = sseData(await (await ask(true)).text()).filter((d) => d !== "[DONE]").map((d) => JSON.parse(d));
+    const deltas = chunks.map((c) => c.choices[0]?.delta ?? {});
+    assert.deepEqual(deltas.filter((d) => d.reasoning_content).map((d) => d.reasoning_content), ["Let me think. ", "Done."]);
+    const firstAnswer = deltas.findIndex((d) => d.content);
+    assert.ok(firstAnswer > deltas.findLastIndex((d) => d.reasoning_content), "reasoning comes first");
+  });
+});

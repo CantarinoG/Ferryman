@@ -120,11 +120,13 @@ export function createApp(registry: ProviderRegistry): Hono {
 
     if (!req.stream) {
       let content = "";
+      let reasoning = "";
       const toolCalls: ToolCall[] = [];
       let finish: FinishReason = "stop";
       try {
         for await (const event of rest()) {
           if (event.type === "text") content += event.text;
+          else if (event.type === "reasoning") reasoning += event.text;
           else if (event.type === "tool_call") toolCalls.push(toToolCall(event));
           else finish = event.reason;
         }
@@ -143,6 +145,7 @@ export function createApp(registry: ProviderRegistry): Hono {
             message: {
               role: "assistant",
               content: toolCalls.length > 0 && !content ? null : content,
+              ...(reasoning ? { reasoning_content: reasoning } : {}),
               ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
             },
             finish_reason: toolCalls.length > 0 ? "tool_calls" : finish,
@@ -171,7 +174,9 @@ export function createApp(registry: ProviderRegistry): Hono {
         await send(chunk({ role: "assistant", content: "" }));
         for await (const event of rest()) {
           if (abort.signal.aborted) return;
-          if (event.type === "text") {
+          if (event.type === "reasoning") {
+            await send(chunk({ reasoning_content: event.text }));
+          } else if (event.type === "text") {
             content += event.text;
             await send(chunk({ content: event.text }));
           } else if (event.type === "tool_call") {

@@ -132,6 +132,15 @@ describe("retryFailedReplies", () => {
     assert.equal(s.seen.length, 1);
   });
 
+  it("streams reasoning right away, even from attempts that get retried", async () => {
+    const thinking: ProviderEvent = { type: "reasoning", text: "Let me see." };
+    const s = script([thinking, ...announce], call);
+    const gen = retryFailedReplies(s.attempt, { maxAttempts: 3, check });
+    assert.deepEqual((await gen.next()).value, thinking, "not held back like text");
+    const rest = await collect(gen);
+    assert.deepEqual(rest, call, "the announcement itself is still discarded");
+  });
+
   it("streams long replies without waiting for the end", async () => {
     const long = "x".repeat(GUARD_WINDOW + 100);
     let finished = false;

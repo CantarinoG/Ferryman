@@ -64,7 +64,7 @@ export interface ChatCompletion {
   model: string;
   choices: Array<{
     index: number;
-    message: { role: "assistant"; content: string | null; tool_calls?: ToolCall[] };
+    message: { role: "assistant"; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[] };
     finish_reason: FinishReason;
   }>;
   usage: Usage;
@@ -77,7 +77,7 @@ export interface ChatCompletionChunk {
   model: string;
   choices: Array<{
     index: number;
-    delta: { role?: "assistant"; content?: string; tool_calls?: Array<Partial<ToolCall> & { index: number }> };
+    delta: { role?: "assistant"; content?: string; reasoning_content?: string; tool_calls?: Array<Partial<ToolCall> & { index: number }> };
     finish_reason: FinishReason | null;
   }>;
   usage?: Usage | null;
