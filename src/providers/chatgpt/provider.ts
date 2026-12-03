@@ -2,6 +2,7 @@ import type { BrowserManager, Session } from "../../browser/manager.js";
 import { tapResponseStreams, type TapEvent } from "../../browser/stream-tap.js";
 import { toPrompt } from "../../prompt/transcript.js";
 import { emulateToolCalls } from "../../tools/emulate.js";
+import { retryRefusals } from "../../tools/guard.js";
 import { EventQueue } from "../../util/event-queue.js";
 import { contextLengthExceeded } from "../errors.js";
 import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.js";
@@ -10,6 +11,8 @@ import { ChatGPTStreamParser, INPUT_TOO_LARGE } from "./stream-parser.js";
 const URL = "https://chatgpt.com/";
 /** The streaming reply request (logged-out web app). Not /conversation/prepare etc. */
 const STREAM_URL = /\/conversation(\/updates)?(\?|$)/;
+/** Attempts per request when the model refuses to use its tools. */
+const MAX_ATTEMPTS = 3;
 /** chatgpt.com (logged out) accepts prompts up to roughly 100k characters. */
 const LONG_PROMPT = 100_000;
 const SELECTORS = {
@@ -56,8 +59,24 @@ export class ChatGPTProvider implements Provider {
       // chatgpt.com has no tool calling of its own: describe the tools in the
       // prompt and turn the tool_call blocks it writes back into real calls.
       const activeTools = toolChoice === "none" ? [] : tools;
-      const reply = this.#run(toPrompt(messages, { tools: activeTools, toolChoice }), signal);
-      yield* activeTools.length > 0 ? emulateToolCalls(reply, activeTools) : reply;
+      const prompt = toPrompt(messages, { tools: activeTools, toolChoice });
+      if (activeTools.length === 0) {
+        yield* this.#run(prompt, signal);
+        return;
+      }
+      const attempt = () => emulateToolCalls(this.#run(prompt, signal), activeTools);
+      // The model sometimes refuses to use its tools or pretends it already
+      // did; that only makes sense to catch when answering a new user turn
+      // (after a tool result, "Created hello.txt" is a legitimate summary).
+      if (messages.at(-1)?.role !== "user") {
+        yield* attempt();
+        return;
+      }
+      yield* retryRefusals(attempt, {
+        maxAttempts: MAX_ATTEMPTS,
+        onRetry: (text, next) =>
+          console.error(`chatgpt: reply looked like a tool refusal, retrying (${next}/${MAX_ATTEMPTS}): ${JSON.stringify(text.slice(0, 120))}`),
+      });
     } finally {
       release();
     }
