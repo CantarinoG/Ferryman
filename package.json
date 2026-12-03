@@ -11,25 +11,30 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "build": "npm run clean && tsc",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"test/**/*.test.ts\""
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/CantarinoG/Ferryman.git"
   },
   "devDependencies": {
-    "@types/node": "22.20.7",
+    "@types/node": "24.19.4",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "hono": "4.13.23"
   }
 }
