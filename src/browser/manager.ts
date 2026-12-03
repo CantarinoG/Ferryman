@@ -27,7 +27,9 @@ export const camoufoxLauncher: Launcher = async ({ headless }) => {
   // Imported lazily so commands that never need a browser stay fast.
   const { Camoufox, listInstalled } = await import("camoufox");
   if (listInstalled().length === 0) throw new BrowserNotInstalledError();
-  return Camoufox({ headless });
+  // main_world_eval lets init scripts prefixed with "mw:" run in the page's own
+  // JS world (needed to observe its fetch() streams, see stream-tap.ts).
+  return Camoufox({ headless, main_world_eval: true });
 };
 
 /** An isolated browser context (own cookies/storage) with one page. */
