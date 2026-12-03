@@ -48,6 +48,11 @@ describe("ChatGPTStreamParser", () => {
     assert.ok(!text.join("").includes("\\-"));
   });
 
+  it("removes needless Markdown escapes, even when split across updates", () => {
+    const { text } = run([content(1, "The output is\\"), content(2, "The output is\\: `a\\.b`"), content(3, "The output is\\: `a\\.b`\\.", "complete")]);
+    assert.equal(text.join(""), "The output is: `a\\.b`.");
+  });
+
   it("supports plain markdown replace/append lines", () => {
     const line = (mode: string, markdown: string, status = "streaming") =>
       JSON.stringify({ type: "content", messageId: "m1", mode, markdown, status });
@@ -64,6 +69,38 @@ describe("ChatGPTStreamParser", () => {
     const { text, results } = run(["not json", "42", content(1, "Partial"), content(2, "Partial reply")]);
     assert.equal(text.join(""), "Partial reply");
     assert.equal(results.at(-1)?.type, "done");
+  });
+
+  it("reports failed terminal control lines with their error code", () => {
+    const control = (detail: object) => JSON.stringify({ version: 2, type: "control", detail: { kind: "terminal-received", ...detail } });
+    const tooLarge = run([control({ terminalKind: "failed", upstreamErrorCode: "input_too_large", failureReason: "server_upstream_stream" })]);
+    assert.deepEqual(tooLarge.results[0], {
+      type: "error",
+      code: "input_too_large",
+      message: "The prompt is too long for chatgpt.com (input_too_large).",
+    });
+    assert.equal(tooLarge.results.length, 1, "nothing after the error");
+
+    const tooLong = run([
+      JSON.stringify({ type: "diagnostic", kind: "source_submission_unavailable", payload: '{"status":413}' }),
+      JSON.stringify({ type: "control", detail: { kind: "failed", upstreamHttpStatus: 413, upstreamErrorCode: "message_length_exceeds_limit", failureReason: "server_upstream_response_status" } }),
+    ]);
+    assert.deepEqual(tooLong.results[0], {
+      type: "error",
+      code: "input_too_large",
+      message: "The prompt is too long for chatgpt.com (message_length_exceeds_limit).",
+    });
+
+    const other = run([control({ terminalKind: "failed", upstreamErrorCode: "rate_limited" })]);
+    assert.deepEqual(other.results[0], { type: "error", code: "rate_limited", message: "chatgpt.com failed to reply (failed, rate_limited)." });
+
+    const ok = run([content(1, "Hi"), control({ terminalKind: "complete" }), content(2, "Hi there", "complete")]);
+    assert.equal(ok.text.join(""), "Hi there");
+  });
+
+  it("treats a stream without any text as an error", () => {
+    const { results } = run([JSON.stringify({ type: "end" })]);
+    assert.deepEqual(results, [{ type: "error", code: "empty_reply", message: "chatgpt.com returned an empty reply." }]);
   });
 
   it("reports error lines", () => {

@@ -1,13 +1,25 @@
 import type { BrowserManager, Session } from "../../browser/manager.js";
 import { tapResponseStreams, type TapEvent } from "../../browser/stream-tap.js";
 import { toPrompt } from "../../prompt/transcript.js";
-import { EventQueue } from "../../util/event-queue.js";
+import { emulateToolCalls } from "../../tools/emulate.js";
+import { classifyToollessReply, retryFailedReplies, retryNudge } from "../../tools/guard.js";
+import { TOOL_CALL_TAG } from "../../tools/protocol.js";
+import { EventQueue, TimeoutError } from "../../util/event-queue.js";
+import { contextLengthExceeded } from "../errors.js";
 import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.js";
-import { ChatGPTStreamParser } from "./stream-parser.js";
+import { ChatGPTStreamParser, INPUT_TOO_LARGE } from "./stream-parser.js";
 
-const URL = "https://chatgpt.com/";
+const DEFAULT_URL = "https://chatgpt.com/";
 /** The streaming reply request (logged-out web app). Not /conversation/prepare etc. */
 const STREAM_URL = /\/conversation(\/updates)?(\?|$)/;
+/** Attempts per request when the model refuses to use its tools. */
+const MAX_ATTEMPTS = 3;
+/**
+ * chatgpt.com (logged out) has a ~24k-token context window: ~100k characters
+ * of prose but only ~80k of dense code/JSON. A bare HTTP 400 for a prompt
+ * longer than this is treated as "too long".
+ */
+const LONG_PROMPT = 70_000;
 const SELECTORS = {
   composer: "textarea[name=prompt]",
   send: "[data-testid=send-button], button[aria-label='Send message']",
@@ -18,11 +30,13 @@ export interface ChatGPTTimeouts {
   ready: number;
   /** Clicking send until the reply stream starts. */
   start: number;
+  /** Re-click send after this long without a reply if the message is still unsent. */
+  resend: number;
   /** Max silence between stream lines once started. */
   idle: number;
 }
 
-const DEFAULT_TIMEOUTS: ChatGPTTimeouts = { ready: 60_000, start: 30_000, idle: 120_000 };
+const DEFAULT_TIMEOUTS: ChatGPTTimeouts = { ready: 60_000, start: 30_000, resend: 5_000, idle: 120_000 };
 
 /**
  * Talks to chatgpt.com (logged out) through the browser: each request opens a
@@ -34,22 +48,48 @@ export class ChatGPTProvider implements Provider {
   #lock: Promise<void> = Promise.resolve();
   readonly #timeouts: ChatGPTTimeouts;
 
+  readonly #url: string;
+
   constructor(
     private readonly browser: BrowserManager,
-    timeouts: Partial<ChatGPTTimeouts> = {},
+    options: { timeouts?: Partial<ChatGPTTimeouts>; url?: string } = {},
   ) {
-    this.#timeouts = { ...DEFAULT_TIMEOUTS, ...timeouts };
+    this.#timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts };
+    this.#url = options.url ?? DEFAULT_URL;
   }
 
   models(): ModelInfo[] {
     return [{ id: "chatgpt", ownedBy: "chatgpt.com" }];
   }
 
-  async *chat({ messages, signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
+  async *chat({ messages, tools = [], toolChoice = "auto", signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
     const release = await this.#acquire();
     try {
       if (signal.aborted) return;
-      yield* this.#run(toPrompt(messages), signal);
+      // chatgpt.com has no tool calling of its own: describe the tools in the
+      // prompt and turn the tool_call blocks it writes back into real calls.
+      const activeTools = toolChoice === "none" ? [] : tools;
+      const prompt = toPrompt(messages, { tools: activeTools, toolChoice });
+      if (activeTools.length === 0) {
+        yield* this.#run(prompt, signal);
+        return;
+      }
+      // The model sometimes refuses to use its tools, pretends it already
+      // did, or announces the next step ("I'll read X.") without calling the
+      // tool. Such replies are retried with a note explaining what was wrong.
+      const newTurn = messages.at(-1)?.role === "user";
+      yield* retryFailedReplies(
+        (previous) => {
+          const retryPrompt = previous ? `${prompt}\n\n${retryNudge(previous.reason, previous.text, TOOL_CALL_TAG)}` : prompt;
+          return emulateToolCalls(this.#run(retryPrompt, signal), activeTools);
+        },
+        {
+          maxAttempts: MAX_ATTEMPTS,
+          check: (text) => classifyToollessReply(text, newTurn),
+          onRetry: (reason, text, next) =>
+            console.error(`chatgpt: tool-less reply (${reason}), retrying ${next}/${MAX_ATTEMPTS}: ${JSON.stringify(text.slice(0, 120))}`),
+        },
+      );
     } finally {
       release();
     }
@@ -74,7 +114,7 @@ export class ChatGPTProvider implements Provider {
       const events = new EventQueue<TapEvent>();
       await tapResponseStreams(page, STREAM_URL, (e) => events.push(e));
 
-      await page.goto(URL, { waitUntil: "domcontentloaded", timeout: this.#timeouts.ready });
+      await page.goto(this.#url, { waitUntil: "domcontentloaded", timeout: this.#timeouts.ready });
       const composer = page.locator(SELECTORS.composer);
       try {
         await composer.waitFor({ state: "visible", timeout: this.#timeouts.ready });
@@ -82,13 +122,33 @@ export class ChatGPTProvider implements Provider {
         throw new Error(`chatgpt.com didn't show its message box (page title: "${await page.title().catch(() => "?")}"). It may be blocking the browser or have changed its layout.`);
       }
       await composer.fill(prompt);
-      await page.locator(SELECTORS.send).first().click({ timeout: this.#timeouts.start });
+      const send = page.locator(SELECTORS.send).first();
+      await send.click({ timeout: this.#timeouts.start });
 
-      // Wait for the reply stream to open.
+      // Wait for the reply stream to open. A click that lands before the page
+      // has finished wiring up its handlers does nothing, so if nothing starts
+      // and our message is still in the box, click again. (A successful send
+      // clears the box, so this can't send the message twice.)
+      const startBy = Date.now() + this.#timeouts.start;
       for (;;) {
-        const event = await events.take(this.#timeouts.start, signal, "chatgpt.com to start replying");
+        const remaining = startBy - Date.now();
+        let event: TapEvent;
+        try {
+          event = await events.take(Math.min(this.#timeouts.resend, Math.max(remaining, 1)), signal, "chatgpt.com to start replying");
+        } catch (err) {
+          if (!(err instanceof TimeoutError) || Date.now() >= startBy) throw err;
+          const unsent = (await composer.inputValue().catch(() => "")).length > 0;
+          if (unsent && (await send.isEnabled().catch(() => false))) await send.click({ timeout: 5_000 }).catch(() => {});
+          continue;
+        }
         if (event.kind === "open") {
-          if (event.status >= 400) throw new Error(`chatgpt.com rejected the message (HTTP ${event.status}).`);
+          if (event.status >= 400) {
+            // Very long prompts are refused outright with a bare 400.
+            if ((event.status === 400 || event.status === 413) && prompt.length > LONG_PROMPT) {
+              throw contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for chatgpt.com.`);
+            }
+            throw new Error(`chatgpt.com rejected the message (HTTP ${event.status}).`);
+          }
           break;
         }
         if (event.kind === "error") throw new Error(`Couldn't read chatgpt.com's reply: ${event.message}`);
@@ -104,7 +164,10 @@ export class ChatGPTProvider implements Provider {
           : [];
         for (const result of results) {
           if (result.type === "text") yield { type: "text", text: result.text };
-          else if (result.type === "error") throw new Error(result.message);
+          else if (result.type === "error") {
+            if (result.code === INPUT_TOO_LARGE) throw contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for chatgpt.com.`);
+            throw new Error(result.message);
+          }
           else yield { type: "finish", reason: "stop" };
         }
       }

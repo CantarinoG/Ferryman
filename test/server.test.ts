@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { contextLengthExceeded } from "../src/providers/errors.js";
 import { EchoProvider } from "../src/providers/echo.js";
 import { ProviderRegistry } from "../src/providers/registry.js";
+import type { Provider } from "../src/providers/types.js";
 import { createApp } from "../src/server.js";
 
 const app = createApp(new ProviderRegistry().register(new EchoProvider(0)));
@@ -93,5 +95,107 @@ describe("POST /v1/chat/completions", () => {
   it("400s when messages are missing", async () => {
     const res = await post({ model: "echo" });
     assert.equal(res.status, 400);
+  });
+});
+
+describe("provider errors", () => {
+  const failing = (mode: "context" | "generic" | "midstream"): Provider => ({
+    id: `fail-${mode}`,
+    models: () => [{ id: `fail-${mode}`, ownedBy: "test" }],
+    async *chat() {
+      if (mode === "midstream") {
+        yield { type: "text", text: "partial" };
+        throw new Error("connection lost");
+      }
+      throw mode === "context" ? contextLengthExceeded("the prompt is too long.") : new Error("boom");
+    },
+  });
+  const errApp = createApp(
+    new ProviderRegistry().register(failing("context")).register(failing("generic")).register(failing("midstream")),
+  );
+  const call = (model: string, stream: boolean) =>
+    errApp.request("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, stream, messages: [{ role: "user", content: "x" }] }),
+    });
+
+  for (const stream of [false, true]) {
+    it(`maps context overflow to 400 context_length_exceeded (stream: ${stream})`, async () => {
+      const res = await call("fail-context", stream);
+      assert.equal(res.status, 400);
+      const body = (await res.json()) as { error: { code: string; type: string; message: string } };
+      assert.equal(body.error.code, "context_length_exceeded");
+      assert.equal(body.error.type, "invalid_request_error");
+      assert.match(body.error.message, /maximum context length/);
+    });
+
+    it(`maps other early failures to 502 (stream: ${stream})`, async () => {
+      const res = await call("fail-generic", stream);
+      assert.equal(res.status, 502);
+      const body = (await res.json()) as { error: { message: string } };
+      assert.match(body.error.message, /fail-generic' failed: boom/);
+    });
+  }
+
+  it("reports mid-stream failures inside the SSE stream", async () => {
+    const res = await call("fail-midstream", true);
+    assert.equal(res.status, 200);
+    const data = sseData(await res.text());
+    assert.equal(data.at(-1), "[DONE]");
+    assert.ok(data.some((d) => d.includes('"content":"partial"')));
+    assert.ok(data.some((d) => d.includes("connection lost")));
+  });
+});
+
+describe("tool calls", () => {
+  let seen: { tools?: unknown; toolChoice?: unknown } = {};
+  const caller: Provider = {
+    id: "caller",
+    models: () => [{ id: "caller", ownedBy: "test" }],
+    async *chat({ tools, toolChoice }) {
+      seen = { tools, toolChoice };
+      yield { type: "text", text: "Reading both." };
+      yield { type: "tool_call", id: "call_a", name: "read", arguments: '{"filePath":"a"}' };
+      yield { type: "tool_call", id: "call_b", name: "read", arguments: '{"filePath":"b"}' };
+      yield { type: "finish", reason: "tool_calls" };
+    },
+  };
+  const toolApp = createApp(new ProviderRegistry().register(caller));
+  const tools = [{ type: "function", function: { name: "read", parameters: { type: "object" } } }];
+  const call = (stream: boolean, extra: object = {}) =>
+    toolApp.request("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "caller", stream, tools, messages: [{ role: "user", content: "x" }], ...extra }),
+    });
+
+  it("passes tools and a normalized tool_choice to the provider", async () => {
+    await call(false, { tool_choice: { type: "function", function: { name: "read" } } });
+    assert.deepEqual(seen, { tools, toolChoice: { name: "read" } });
+    await call(false);
+    assert.equal(seen.toolChoice, "auto");
+  });
+
+  it("returns message.tool_calls when not streaming", async () => {
+    const body = (await (await call(false)).json()) as {
+      choices: Array<{ message: { content: string | null; tool_calls: unknown[] }; finish_reason: string }>;
+    };
+    const choice = body.choices[0]!;
+    assert.equal(choice.finish_reason, "tool_calls");
+    assert.equal(choice.message.content, "Reading both.");
+    assert.deepEqual(choice.message.tool_calls, [
+      { id: "call_a", type: "function", function: { name: "read", arguments: '{"filePath":"a"}' } },
+      { id: "call_b", type: "function", function: { name: "read", arguments: '{"filePath":"b"}' } },
+    ]);
+  });
+
+  it("streams indexed tool_calls deltas and finishes with tool_calls", async () => {
+    const chunks = sseData(await (await call(true)).text())
+      .filter((d) => d !== "[DONE]")
+      .map((d) => JSON.parse(d) as { choices: Array<{ delta: { tool_calls?: Array<{ index: number; id: string }> }; finish_reason: string | null }> });
+    const calls = chunks.flatMap((c) => c.choices[0]?.delta.tool_calls ?? []);
+    assert.deepEqual(calls.map((c) => [c.index, c.id]), [[0, "call_a"], [1, "call_b"]]);
+    assert.equal(chunks.at(-1)?.choices[0]?.finish_reason, "tool_calls");
   });
 });

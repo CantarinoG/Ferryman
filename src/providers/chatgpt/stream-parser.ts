@@ -6,7 +6,13 @@
  *   {"type":"content","messageId":"…","revision":2,"mode":"append","markdown":"",
  *    "dil":{"fallbackMarkdown":"<full markdown so far>"},"status":"streaming"}
  *   {"type":"content",…,"status":"complete"}
+ *   {"type":"control","detail":{"kind":"terminal-received","terminalKind":"complete"}}
  *   {"type":"end"}
+ *
+ * Failures arrive as HTTP 200 streams with no content and a control line,
+ * in (at least) two shapes:
+ *   {"kind":"terminal-received","terminalKind":"failed","upstreamErrorCode":"input_too_large"}
+ *   {"kind":"failed","upstreamHttpStatus":413,"upstreamErrorCode":"message_length_exceeds_limit"}
  *
  * Each content line carries a *snapshot* of the whole reply rather than a
  * delta, and early snapshots can differ from later ones (e.g. "\- item" before
@@ -15,10 +21,16 @@
  * reply completes.
  */
 
+import { unescapeMarkdown } from "./unescape.js";
+
 export type ParseResult =
   | { type: "text"; text: string }
   | { type: "done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code?: string };
+
+/** Normalized code for "chatgpt.com rejected the prompt for being too long". */
+export const INPUT_TOO_LARGE = "input_too_large";
+const TOO_LARGE_CODES = new Set([INPUT_TOO_LARGE, "message_length_exceeds_limit"]);
 
 interface ContentLine {
   type: "content";
@@ -38,6 +50,9 @@ const commonPrefixLength = (a: string, b: string) => {
 
 export class ChatGPTStreamParser {
   #messageId: string | null = null;
+  /** Reply text exactly as chatgpt.com sent it. */
+  #raw = "";
+  /** #raw with needless Markdown escapes removed; what clients get. */
   #snapshot = "";
   #emitted = "";
   #done = false;
@@ -64,6 +79,7 @@ export class ChatGPTStreamParser {
     const msg = data as { type?: unknown; error?: unknown };
 
     if (msg.type === "content") return this.#content(data as ContentLine);
+    if (msg.type === "control") return this.#control((data as { detail?: Record<string, unknown> }).detail ?? {});
     if (msg.type === "end") return this.#finish();
     if (msg.type === "error" || msg.error) {
       this.#done = true;
@@ -78,6 +94,19 @@ export class ChatGPTStreamParser {
     return this.#finish();
   }
 
+  #control(detail: Record<string, unknown>): ParseResult[] {
+    const failed = detail.kind === "failed" || (detail.kind === "terminal-received" && detail.terminalKind === "failed");
+    if (!failed) return [];
+    this.#done = true;
+    const code = typeof detail.upstreamErrorCode === "string" ? detail.upstreamErrorCode : undefined;
+    const status = detail.upstreamHttpStatus ?? detail.failureStatus;
+    if ((code && TOO_LARGE_CODES.has(code)) || status === 413) {
+      return [{ type: "error", code: INPUT_TOO_LARGE, message: `The prompt is too long for chatgpt.com (${code ?? "HTTP 413"}).` }];
+    }
+    const reason = [detail.terminalKind ?? detail.kind, code, detail.failureReason].filter((x) => typeof x === "string").join(", ");
+    return [{ type: "error", ...(code ? { code } : {}), message: `chatgpt.com failed to reply (${reason || "unknown reason"}).` }];
+  }
+
   #content(line: ContentLine): ParseResult[] {
     // Only follow the first assistant message of the stream.
     if (line.messageId) {
@@ -87,9 +116,9 @@ export class ChatGPTStreamParser {
 
     const fallback = line.dil?.fallbackMarkdown;
     const markdown = typeof line.markdown === "string" ? line.markdown : "";
-    let next = this.#snapshot;
-    if (typeof fallback === "string") next = fallback;
-    else if (markdown) next = line.mode === "append" ? this.#snapshot + markdown : markdown;
+    if (typeof fallback === "string") this.#raw = fallback;
+    else if (markdown) this.#raw = line.mode === "append" ? this.#raw + markdown : markdown;
+    const next = unescapeMarkdown(this.#raw);
 
     const results: ParseResult[] = [];
     if (next !== this.#snapshot) {
@@ -115,6 +144,7 @@ export class ChatGPTStreamParser {
     if (this.#done) return [];
     this.#done = true;
     const final = this.#snapshot.trimEnd();
+    if (!final) return [{ type: "error", code: "empty_reply", message: "chatgpt.com returned an empty reply." }];
     const results = this.#emitUpTo(final, final.length);
     results.push({ type: "done" });
     return results;
