@@ -21,6 +21,8 @@
  * reply completes.
  */
 
+import { unescapeMarkdown } from "./unescape.js";
+
 export type ParseResult =
   | { type: "text"; text: string }
   | { type: "done" }
@@ -48,6 +50,9 @@ const commonPrefixLength = (a: string, b: string) => {
 
 export class ChatGPTStreamParser {
   #messageId: string | null = null;
+  /** Reply text exactly as chatgpt.com sent it. */
+  #raw = "";
+  /** #raw with needless Markdown escapes removed; what clients get. */
   #snapshot = "";
   #emitted = "";
   #done = false;
@@ -111,9 +116,9 @@ export class ChatGPTStreamParser {
 
     const fallback = line.dil?.fallbackMarkdown;
     const markdown = typeof line.markdown === "string" ? line.markdown : "";
-    let next = this.#snapshot;
-    if (typeof fallback === "string") next = fallback;
-    else if (markdown) next = line.mode === "append" ? this.#snapshot + markdown : markdown;
+    if (typeof fallback === "string") this.#raw = fallback;
+    else if (markdown) this.#raw = line.mode === "append" ? this.#raw + markdown : markdown;
+    const next = unescapeMarkdown(this.#raw);
 
     const results: ParseResult[] = [];
     if (next !== this.#snapshot) {

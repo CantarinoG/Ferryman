@@ -48,6 +48,11 @@ describe("ChatGPTStreamParser", () => {
     assert.ok(!text.join("").includes("\\-"));
   });
 
+  it("removes needless Markdown escapes, even when split across updates", () => {
+    const { text } = run([content(1, "The output is\\"), content(2, "The output is\\: `a\\.b`"), content(3, "The output is\\: `a\\.b`\\.", "complete")]);
+    assert.equal(text.join(""), "The output is: `a\\.b`.");
+  });
+
   it("supports plain markdown replace/append lines", () => {
     const line = (mode: string, markdown: string, status = "streaming") =>
       JSON.stringify({ type: "content", messageId: "m1", mode, markdown, status });
