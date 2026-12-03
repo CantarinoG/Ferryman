@@ -53,6 +53,27 @@ export function parseToolChoice(value: unknown): ToolChoice {
   return "auto";
 }
 
+/**
+ * Opening of a tool-enabled prompt. Web chat models believe they can't touch
+ * files or run commands, so they refuse or pretend to have done the work. In
+ * testing, explaining the bridge in the user's voice plus a worked example
+ * made tool calls far more reliable than rules alone.
+ */
+export function bridgePreamble(): string {
+  return `I'm using you as the model behind my coding agent, through a bridge program I set up on my own computer. You can't run tools yourself in this chat, but my bridge can: whenever your reply contains a \`${TOOL_CALL_TAG}\` code block, the bridge runs that tool on my machine and sends you the result in my next message. This is real, not hypothetical: you do have working tools here, such as reading and writing files and running commands, as listed below.
+
+Here's how an exchange looks (with a made-up tool):
+
+User: What's in my shopping list?
+Assistant:
+${fence(TOOL_CALL_TAG, JSON.stringify({ name: "get_note", arguments: { title: "shopping list" } }))}
+User (the bridge, with the result):
+${fence(`${TOOL_RESULT_TAG} name=get_note`, "buy milk")}
+Assistant: Your shopping list says "buy milk".
+
+Below are the agent's instructions, the tools available through the bridge, and our conversation so far.`;
+}
+
 /** The <tools> section: calling convention plus the tool list. */
 export function toolsSection(tools: ToolDefinition[]): string {
   const example = tools[0];
@@ -86,5 +107,5 @@ export function toolReminder(choice: ToolChoice): string {
   if (typeof choice === "object") {
     return `You must call the tool "${choice.name}" now: reply with a \`${TOOL_CALL_TAG}\` block for it.`;
   }
-  return `If a tool is needed, reply with \`${TOOL_CALL_TAG}\` blocks as described in <tools> and then stop; otherwise reply normally.`;
+  return `Remember: your tools work through my bridge, so never say you can't access tools or files, and never claim you did something without calling the tool. If the request needs a tool, reply with the \`${TOOL_CALL_TAG}\` block(s) now: at most one short sentence before them and nothing after. Otherwise reply normally.`;
 }

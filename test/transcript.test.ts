@@ -62,11 +62,13 @@ const readTool = {
 describe("toPrompt with tools", () => {
   it("adds a tools section with an example call and a closing reminder", () => {
     const prompt = toPrompt([{ role: "user", content: "open a.txt" }], { tools: [readTool] });
-    assert.ok(prompt.startsWith("<tools>\n"), "lone message is not passed through when tools exist");
+    assert.ok(prompt.startsWith("I'm using you as the model behind my coding agent"), "starts with the bridge preamble");
+    assert.ok(prompt.includes('```tool_call\n{"name":"get_note","arguments":{"title":"shopping list"}}\n```'), "worked example");
     assert.ok(prompt.includes('```tool_call\n{"name":"read","arguments":{"filePath":"..."}}\n```'));
     assert.ok(prompt.includes("### read\nRead a file.\nArguments:\n- filePath: string"));
     assert.ok(prompt.indexOf("</tools>") < prompt.indexOf("<conversation>"));
-    assert.match(prompt, /If a tool is needed, reply with `tool_call` blocks/);
+    assert.match(prompt, /never claim you did something without calling the tool/);
+    assert.ok(prompt.trimEnd().endsWith("Otherwise reply normally."), "reminder comes last");
   });
 
   it("honors tool_choice", () => {

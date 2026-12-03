@@ -1,5 +1,5 @@
 import { messageText, type ChatMessage, type ToolDefinition } from "../openai/types.js";
-import { toolCallBlock, toolReminder, toolResultBlock, toolsSection, type ToolChoice } from "../tools/protocol.js";
+import { bridgePreamble, toolCallBlock, toolReminder, toolResultBlock, toolsSection, type ToolChoice } from "../tools/protocol.js";
 
 export interface PromptOptions {
   tools?: ToolDefinition[] | undefined;
@@ -35,6 +35,7 @@ export function toPrompt(messages: ChatMessage[], options: PromptOptions = {}): 
   for (const m of turns) for (const call of m.tool_calls ?? []) toolNames.set(call.id, call.function.name);
 
   const sections: string[] = [];
+  if (tools.length > 0) sections.push(bridgePreamble());
   if (instructions.length > 0) {
     sections.push(`<instructions>\n${instructions.join("\n\n")}\n</instructions>`);
   }
