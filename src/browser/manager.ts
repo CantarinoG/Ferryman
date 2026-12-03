@@ -1,0 +1,95 @@
+import type { Browser, Page } from "playwright-core";
+
+export interface BrowserOptions {
+  /** Run without a visible window. */
+  headless: boolean;
+}
+
+/** Starts a browser. Swappable so tests can use a fake or a different engine. */
+export type Launcher = (options: BrowserOptions) => Promise<Browser>;
+
+/** Desktop-sized viewport: smaller windows get mobile layouts on most chat sites. */
+export const DESKTOP_VIEWPORT = { width: 1366, height: 900 } as const;
+
+export class BrowserNotInstalledError extends Error {
+  constructor() {
+    super("The Camoufox browser is not installed. Run `npx camoufox fetch` in the Ferryman folder, then try again.");
+    this.name = "BrowserNotInstalledError";
+  }
+}
+
+/**
+ * Launches Camoufox (anti-detect Firefox). Refuses to start if the browser
+ * isn't installed yet: the camoufox package would otherwise silently download
+ * it on first launch, stalling the request for minutes.
+ */
+export const camoufoxLauncher: Launcher = async ({ headless }) => {
+  // Imported lazily so commands that never need a browser stay fast.
+  const { Camoufox, listInstalled } = await import("camoufox");
+  if (listInstalled().length === 0) throw new BrowserNotInstalledError();
+  return Camoufox({ headless });
+};
+
+/** An isolated browser context (own cookies/storage) with one page. */
+export interface Session {
+  page: Page;
+  close(): Promise<void>;
+}
+
+/**
+ * Owns a single long-lived browser, started lazily on first use and shared by
+ * all providers. Every session gets a fresh context, so requests never share
+ * cookies or conversation state. If the browser crashes it is relaunched on
+ * the next request.
+ */
+export class BrowserManager {
+  #browser: Promise<Browser> | null = null;
+  #closed = false;
+
+  constructor(
+    private readonly options: BrowserOptions,
+    private readonly launch: Launcher = camoufoxLauncher,
+  ) {}
+
+  /** Whether a browser is currently running or starting. */
+  get active(): boolean {
+    return this.#browser !== null;
+  }
+
+  async newSession(): Promise<Session> {
+    const browser = await this.#getBrowser();
+    const context = await browser.newContext({ viewport: DESKTOP_VIEWPORT });
+    try {
+      const page = await context.newPage();
+      return { page, close: () => context.close().catch(() => {}) };
+    } catch (err) {
+      await context.close().catch(() => {});
+      throw err;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    const pending = this.#browser;
+    this.#browser = null;
+    if (pending) await pending.then((b) => b.close()).catch(() => {});
+  }
+
+  #getBrowser(): Promise<Browser> {
+    if (this.#closed) return Promise.reject(new Error("Browser manager is closed."));
+    if (!this.#browser) {
+      const launching = this.launch(this.options).then((browser) => {
+        browser.on("disconnected", () => {
+          if (this.#browser === launching) this.#browser = null;
+        });
+        return browser;
+      });
+      // Forget failed launches so the next request retries.
+      launching.catch(() => {
+        if (this.#browser === launching) this.#browser = null;
+      });
+      this.#browser = launching;
+    }
+    return this.#browser;
+  }
+}
