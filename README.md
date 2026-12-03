@@ -9,28 +9,32 @@ Ferryman is a bridge that drives LLM **web chat interfaces** through a real brow
 
 ## Status
 
-🚧 Early development. Working today: **ChatGPT** (logged out) with streaming and
-**tool calling**, so OpenCode can read and edit files and run commands through it,
-plus an `echo` test model.
+🚧 Early development. Working today: **Z.ai** (GLM) and **ChatGPT**, both logged
+out, with streaming and **tool calling**, so OpenCode can read and edit files
+and run commands through them, plus an `echo` test model.
 
 ## Models
 
 | Model     | Backend                                  | Notes |
 | --------- | ---------------------------------------- | ----- |
+| `zai`     | [chat.z.ai](https://chat.z.ai), logged out (guest) | GLM-5.3-Flash. Streams Markdown. Handled **260k+ tokens** in testing (configured as 200k). The best choice for coding agents. |
 | `chatgpt` | [chatgpt.com](https://chatgpt.com), logged out | Whatever model ChatGPT serves anonymous users. Streams Markdown. Context of **~24k tokens** (configured as 20k for safety). |
 | `echo`    | built in                                 | Replies with your last message; for testing. |
 
-How `chatgpt` works: each request opens a fresh, private browser session on
-chatgpt.com, sends the conversation as a single message and streams the reply
-back by reading the page's own response stream (so you get real Markdown, not
-scraped page text).
+How it works: each request opens a fresh, private browser session on the chat
+site, sends the conversation as a single message and streams the reply back by
+reading the page's own response stream (so you get real Markdown, not scraped
+page text).
 
 Limitations:
 
 - One request at a time; others wait in line.
-- Each request starts a new ChatGPT conversation: the whole history is sent
+- Each request starts a new conversation on the site: the whole history is sent
   every time (the same way the OpenAI API works), which adds a few seconds of
   overhead per request.
+- Z.ai guests get GLM-5.3-Flash; its thinking isn't passed on yet, only the
+  answer. Z.ai's own error messages (e.g. for prompts that are too long) haven't
+  been observed yet, so they may surface as generic errors.
 - Anonymous ChatGPT has a context window of roughly 24k tokens, for the whole
   conversation, not just one message. A prompt that's too long is rejected and
   Ferryman returns an OpenAI-style `400 context_length_exceeded` error. Ferryman
@@ -43,7 +47,7 @@ Limitations:
 
 ### Tool calling
 
-chatgpt.com has no tool calling of its own, so Ferryman emulates it:
+The chat sites have no tool calling of their own, so Ferryman emulates it:
 
 1. The tools a client sends (OpenAI JSON Schemas) are described in the prompt as
    compact signatures, together with a calling convention: the model replies
@@ -126,6 +130,10 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "name": "Ferryman",
       "options": { "baseURL": "http://127.0.0.1:8642/v1" },
       "models": {
+        "zai": {
+          "name": "Z.ai GLM-5.3-Flash (web, logged out, max ~200k tokens)",
+          "limit": { "context": 200000, "output": 16000 }
+        },
         "chatgpt": {
           "name": "ChatGPT (web, logged out, max ~20k tokens)",
           "limit": { "context": 20000, "output": 8000 }
@@ -140,13 +148,13 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
 Then, with Ferryman running:
 
 ```sh
-opencode run -m ferryman/chatgpt "hello"
+opencode run -m ferryman/zai "hello"
 ```
 
-or pick **Ferryman → ChatGPT (web, logged out, …)** with `/models` inside OpenCode.
+or pick a **Ferryman** model with `/models` inside OpenCode.
 
 The `limit.context` value tells OpenCode how big the model's context is, so it
-can compact long conversations before they exceed what chatgpt.com accepts.
+can compact long conversations before they exceed what the site accepts.
 
 > **`Model unavailable: ferryman/echo`?** OpenCode runs a background service that
 > caches its config. After editing `opencode.json`, run `opencode service restart`.
