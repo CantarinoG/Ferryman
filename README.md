@@ -121,7 +121,7 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "options": { "baseURL": "http://127.0.0.1:8642/v1" },
       "models": {
         "chatgpt": {
-          "name": "ChatGPT (web, logged out, max ~100k chars ≈ 25k tokens)",
+          "name": "ChatGPT (web, logged out, max ~25k tokens)",
           "limit": { "context": 25000, "output": 8000 }
         },
         "echo": { "name": "Echo (test)" }
