@@ -23,7 +23,38 @@ describe("QwenStreamParser", () => {
     assert.equal(parser.done, true);
   });
 
-  it("skips thinking and finishes on the followed reply's finished status", () => {
+  it("streams the followed reply's thinking summary as reasoning", () => {
+    const lines = readFileSync(new URL("./fixtures/qwen-stream.txt", import.meta.url), "utf8").split("\n").filter(Boolean);
+    const reasoning = run(lines).results.flatMap((r) => (r.type === "reasoning" ? [r.text] : [])).join("");
+    assert.equal(
+      reasoning,
+      "**I am analyzing the user's request to generate a specific list of fruits.**\n\n" +
+        "I recognize the need to format the output as a markdown list containing three items.\n" +
+        "I am preparing to append a fenced code block to the response as instructed.\n" +
+        "I will ensure the final output adheres strictly to these formatting requirements.",
+    );
+  });
+
+  it("sends only what's new as the thinking snapshot grows", () => {
+    const thinking = (id: string, titles: string[], thoughts: string[]) =>
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "", phase: "thinking_summary", status: "typing", extra: { summary_title: { content: titles }, summary_thought: { content: thoughts } } } }], response_id: id })}`;
+    const { results } = run([
+      created("A", "0"),
+      thinking("A", ["Step one"], ["Look"]),
+      thinking("A", ["Step one"], ["Look"]),
+      thinking("A", ["Step one"], ["Look closer"]),
+      thinking("B", ["Other"], ["ignored"]),
+      thinking("A", ["Step one", "Step two"], ["Look closer", "Decide"]),
+      delta("A", "Hi", "answer", "finished"),
+    ]);
+    assert.deepEqual(results.filter((r) => r.type === "reasoning"), [
+      { type: "reasoning", text: "**Step one**\n\nLook" },
+      { type: "reasoning", text: " closer" },
+      { type: "reasoning", text: "\n\n**Step two**\n\nDecide" },
+    ]);
+  });
+
+  it("finishes on the followed reply's finished status, ignoring the other reply", () => {
     const { results } = run([
       created("B", "1"), created("A", "0"),
       delta("A", "", "thinking_summary"),

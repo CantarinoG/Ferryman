@@ -49,8 +49,10 @@ Limitations:
 - Each request starts a new conversation on the site: the whole history is sent
   every time (the same way the OpenAI API works), which adds a few seconds of
   overhead per request.
-- Qwen: every request appears as a new chat in your chat.qwen.ai history, and
-  its thinking isn't passed on to the client yet (only the answer).
+- Qwen: every request appears as a new chat in your chat.qwen.ai history.
+  Its thinking is passed on as `reasoning_content`, which OpenCode shows as
+  the model's thinking; note that it's Qwen's summary of its thinking, not
+  the raw chain of thought.
 - Anonymous ChatGPT has a context window of roughly 24k tokens, for the whole
   conversation, not just one message. A prompt that's too long is rejected and
   Ferryman returns an OpenAI-style `400 context_length_exceeded` error. Ferryman

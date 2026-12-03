@@ -10,8 +10,11 @@
  *
  * A stream can carry two replies at once (two response.created events, the
  * second for an A/B comparison). The page shows response_index "0", so only
- * that reply is followed. Answer deltas are plain Markdown; thinking is
- * skipped for now.
+ * that reply is followed. Answer deltas are plain Markdown.
+ *
+ * Thinking arrives as phase "thinking_summary" events whose `extra` holds a
+ * snapshot of the whole summary so far (step titles and thoughts), repeated
+ * as it grows; it is rendered to Markdown and only the new part is sent on.
  */
 
 import { INPUT_TOO_LARGE, type ParseResult, type StreamParser } from "../web-chat.js";
@@ -22,6 +25,22 @@ interface Delta {
   content?: unknown;
   phase?: unknown;
   status?: unknown;
+  extra?: { summary_title?: { content?: unknown }; summary_thought?: { content?: unknown } };
+}
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
+
+/** Renders a thinking-summary snapshot: "**title**\n\nthought" per step. */
+function renderThinking(extra: Delta["extra"]): string {
+  const titles = strings(extra?.summary_title?.content);
+  const thoughts = strings(extra?.summary_thought?.content);
+  const steps: string[] = [];
+  for (let i = 0; i < Math.max(titles.length, thoughts.length); i++) {
+    const title = titles[i]?.trim();
+    const thought = thoughts[i]?.trim();
+    steps.push([title ? `**${title}**` : "", thought ?? ""].filter(Boolean).join("\n\n"));
+  }
+  return steps.filter(Boolean).join("\n\n");
 }
 
 interface Event {
@@ -57,6 +76,8 @@ export class QwenStreamParser implements StreamParser {
   /** The reply being followed: response_index "0", or the first one to answer. */
   #responseId: string | null = null;
   #text = "";
+  /** Thinking already sent on. */
+  #thinking = "";
   #done = false;
 
   get done(): boolean {
@@ -88,11 +109,20 @@ export class QwenStreamParser implements StreamParser {
     }
 
     const delta = event.choices?.[0]?.delta;
-    if (!delta || delta.phase !== "answer") return [];
+    if (!delta || (delta.phase !== "answer" && delta.phase !== "thinking_summary")) return [];
     const id = typeof event.response_id === "string" ? event.response_id : null;
     if (id) {
       if (this.#responseId === null) this.#responseId = id;
       else if (id !== this.#responseId) return [];
+    }
+
+    if (delta.phase === "thinking_summary") {
+      const thinking = renderThinking(delta.extra);
+      // Snapshots only grow; send the new part (skip any that don't extend what was sent).
+      if (thinking.length <= this.#thinking.length || !thinking.startsWith(this.#thinking)) return [];
+      const added = thinking.slice(this.#thinking.length);
+      this.#thinking = thinking;
+      return [{ type: "reasoning", text: added }];
     }
 
     const results: ParseResult[] = [];
