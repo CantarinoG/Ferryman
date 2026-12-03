@@ -1,0 +1,119 @@
+import type { BrowserManager, Session } from "../../browser/manager.js";
+import { tapResponseStreams, type TapEvent } from "../../browser/stream-tap.js";
+import { toPrompt } from "../../prompt/transcript.js";
+import { EventQueue } from "../../util/event-queue.js";
+import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.js";
+import { ChatGPTStreamParser } from "./stream-parser.js";
+
+const URL = "https://chatgpt.com/";
+/** The streaming reply request (logged-out web app). Not /conversation/prepare etc. */
+const STREAM_URL = /\/conversation(\/updates)?(\?|$)/;
+const SELECTORS = {
+  composer: "textarea[name=prompt]",
+  send: "[data-testid=send-button], button[aria-label='Send message']",
+};
+
+export interface ChatGPTTimeouts {
+  /** Page load until the message box is usable. */
+  ready: number;
+  /** Clicking send until the reply stream starts. */
+  start: number;
+  /** Max silence between stream lines once started. */
+  idle: number;
+}
+
+const DEFAULT_TIMEOUTS: ChatGPTTimeouts = { ready: 60_000, start: 30_000, idle: 120_000 };
+
+/**
+ * Talks to chatgpt.com (logged out) through the browser: each request opens a
+ * fresh session, types the flattened prompt, and streams the reply by tapping
+ * the page's own response stream. Requests run one at a time.
+ */
+export class ChatGPTProvider implements Provider {
+  readonly id = "chatgpt";
+  #lock: Promise<void> = Promise.resolve();
+  readonly #timeouts: ChatGPTTimeouts;
+
+  constructor(
+    private readonly browser: BrowserManager,
+    timeouts: Partial<ChatGPTTimeouts> = {},
+  ) {
+    this.#timeouts = { ...DEFAULT_TIMEOUTS, ...timeouts };
+  }
+
+  models(): ModelInfo[] {
+    return [{ id: "chatgpt", ownedBy: "chatgpt.com" }];
+  }
+
+  async *chat({ messages, signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
+    const release = await this.#acquire();
+    try {
+      if (signal.aborted) return;
+      yield* this.#run(toPrompt(messages), signal);
+    } finally {
+      release();
+    }
+  }
+
+  /** Serializes requests: a simple FIFO mutex. */
+  async #acquire(): Promise<() => void> {
+    let release!: () => void;
+    const previous = this.#lock;
+    this.#lock = new Promise<void>((resolve) => (release = resolve));
+    await previous;
+    return release;
+  }
+
+  async *#run(prompt: string, signal: AbortSignal): AsyncIterable<ProviderEvent> {
+    let session: Session | undefined;
+    const closeSession = () => session?.close();
+    signal.addEventListener("abort", closeSession, { once: true });
+    try {
+      session = await this.browser.newSession();
+      const { page } = session;
+      const events = new EventQueue<TapEvent>();
+      await tapResponseStreams(page, STREAM_URL, (e) => events.push(e));
+
+      await page.goto(URL, { waitUntil: "domcontentloaded", timeout: this.#timeouts.ready });
+      const composer = page.locator(SELECTORS.composer);
+      try {
+        await composer.waitFor({ state: "visible", timeout: this.#timeouts.ready });
+      } catch {
+        throw new Error(`chatgpt.com didn't show its message box (page title: "${await page.title().catch(() => "?")}"). It may be blocking the browser or have changed its layout.`);
+      }
+      await composer.fill(prompt);
+      await page.locator(SELECTORS.send).first().click({ timeout: this.#timeouts.start });
+
+      // Wait for the reply stream to open.
+      for (;;) {
+        const event = await events.take(this.#timeouts.start, signal, "chatgpt.com to start replying");
+        if (event.kind === "open") {
+          if (event.status >= 400) throw new Error(`chatgpt.com rejected the message (HTTP ${event.status}).`);
+          break;
+        }
+        if (event.kind === "error") throw new Error(`Couldn't read chatgpt.com's reply: ${event.message}`);
+      }
+
+      const parser = new ChatGPTStreamParser();
+      while (!parser.done) {
+        const event = await events.take(this.#timeouts.idle, signal, "more of chatgpt.com's reply");
+        const results =
+          event.kind === "line" ? parser.push(event.line)
+          : event.kind === "close" ? parser.end()
+          : event.kind === "error" ? (() => { throw new Error(`Couldn't read chatgpt.com's reply: ${event.message}`); })()
+          : [];
+        for (const result of results) {
+          if (result.type === "text") yield { type: "text", text: result.text };
+          else if (result.type === "error") throw new Error(result.message);
+          else yield { type: "finish", reason: "stop" };
+        }
+      }
+    } catch (err) {
+      if (signal.aborted) return;
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", closeSession);
+      await closeSession();
+    }
+  }
+}
