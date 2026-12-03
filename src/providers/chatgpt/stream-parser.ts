@@ -6,7 +6,11 @@
  *   {"type":"content","messageId":"…","revision":2,"mode":"append","markdown":"",
  *    "dil":{"fallbackMarkdown":"<full markdown so far>"},"status":"streaming"}
  *   {"type":"content",…,"status":"complete"}
+ *   {"type":"control","detail":{"kind":"terminal-received","terminalKind":"complete"}}
  *   {"type":"end"}
+ *
+ * Failures arrive as HTTP 200 streams with no content and a terminal control
+ * line such as {"terminalKind":"failed","upstreamErrorCode":"input_too_large"}.
  *
  * Each content line carries a *snapshot* of the whole reply rather than a
  * delta, and early snapshots can differ from later ones (e.g. "\- item" before
@@ -18,7 +22,10 @@
 export type ParseResult =
   | { type: "text"; text: string }
   | { type: "done" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code?: string };
+
+/** chatgpt.com rejected the prompt for being too long. */
+export const INPUT_TOO_LARGE = "input_too_large";
 
 interface ContentLine {
   type: "content";
@@ -64,6 +71,7 @@ export class ChatGPTStreamParser {
     const msg = data as { type?: unknown; error?: unknown };
 
     if (msg.type === "content") return this.#content(data as ContentLine);
+    if (msg.type === "control") return this.#control((data as { detail?: Record<string, unknown> }).detail ?? {});
     if (msg.type === "end") return this.#finish();
     if (msg.type === "error" || msg.error) {
       this.#done = true;
@@ -76,6 +84,17 @@ export class ChatGPTStreamParser {
   /** Call when the stream closes; flushes any remaining text. */
   end(): ParseResult[] {
     return this.#finish();
+  }
+
+  #control(detail: Record<string, unknown>): ParseResult[] {
+    if (detail.kind !== "terminal-received" || detail.terminalKind === "complete") return [];
+    this.#done = true;
+    const code = typeof detail.upstreamErrorCode === "string" ? detail.upstreamErrorCode : undefined;
+    if (code === INPUT_TOO_LARGE) {
+      return [{ type: "error", code, message: "The prompt is too long for chatgpt.com (input_too_large)." }];
+    }
+    const reason = [detail.terminalKind, code, detail.failureReason].filter((x) => typeof x === "string").join(", ");
+    return [{ type: "error", ...(code ? { code } : {}), message: `chatgpt.com failed to reply (${reason || "unknown reason"}).` }];
   }
 
   #content(line: ContentLine): ParseResult[] {
@@ -115,6 +134,7 @@ export class ChatGPTStreamParser {
     if (this.#done) return [];
     this.#done = true;
     const final = this.#snapshot.trimEnd();
+    if (!final) return [{ type: "error", code: "empty_reply", message: "chatgpt.com returned an empty reply." }];
     const results = this.#emitUpTo(final, final.length);
     results.push({ type: "done" });
     return results;

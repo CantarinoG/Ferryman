@@ -66,6 +66,28 @@ describe("ChatGPTStreamParser", () => {
     assert.equal(results.at(-1)?.type, "done");
   });
 
+  it("reports failed terminal control lines with their error code", () => {
+    const control = (detail: object) => JSON.stringify({ version: 2, type: "control", detail: { kind: "terminal-received", ...detail } });
+    const tooLarge = run([control({ terminalKind: "failed", upstreamErrorCode: "input_too_large", failureReason: "server_upstream_stream" })]);
+    assert.deepEqual(tooLarge.results[0], {
+      type: "error",
+      code: "input_too_large",
+      message: "The prompt is too long for chatgpt.com (input_too_large).",
+    });
+    assert.equal(tooLarge.results.length, 1, "nothing after the error");
+
+    const other = run([control({ terminalKind: "failed", upstreamErrorCode: "rate_limited" })]);
+    assert.deepEqual(other.results[0], { type: "error", code: "rate_limited", message: "chatgpt.com failed to reply (failed, rate_limited)." });
+
+    const ok = run([content(1, "Hi"), control({ terminalKind: "complete" }), content(2, "Hi there", "complete")]);
+    assert.equal(ok.text.join(""), "Hi there");
+  });
+
+  it("treats a stream without any text as an error", () => {
+    const { results } = run([JSON.stringify({ type: "end" })]);
+    assert.deepEqual(results, [{ type: "error", code: "empty_reply", message: "chatgpt.com returned an empty reply." }]);
+  });
+
   it("reports error lines", () => {
     const { results } = run([JSON.stringify({ type: "error", error: "Too many requests" })]);
     assert.deepEqual(results[0], { type: "error", message: "ChatGPT returned an error: Too many requests" });
