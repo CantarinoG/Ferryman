@@ -1,19 +1,33 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ProviderEvent } from "../src/providers/types.js";
-import { looksLikeToolRefusal, retryRefusals } from "../src/tools/guard.js";
+import { classifyToollessReply, retryFailedReplies, retryNudge, type FailedReply } from "../src/tools/guard.js";
 
-describe("looksLikeToolRefusal", () => {
-  it("flags refusals and faked completions seen from ChatGPT", () => {
+describe("classifyToollessReply", () => {
+  it("flags announcements without a call, on new turns and after tool results", () => {
     for (const reply of [
-      "I couldn't access the file-writing tool, so `hello.txt` has not been created.",
-      "I’m unable to invoke the bridge’s file-writing tool through this chat interface.",
-      "I can't create the local file directly with the currently available tools.",
-      "Created `hello.txt` containing `hi`.",
-      "(Done) Created `hello.txt` containing `hi`\\.",
-      "I've updated the config.",
+      "I'll read BACKLOG.md and extract the backlog items in their existing order.",
+      "The edit succeeded. I'll verify the file's exact contents with `cat`.",
+      "Found it. Let me open the config next.",
+      "Next, I will run the tests:",
+      "Now I'm going to update the README.",
+      "I need to check package.json first.",
     ]) {
-      assert.equal(looksLikeToolRefusal(reply), true, reply);
+      assert.equal(classifyToollessReply(reply, true), "announced", reply);
+      assert.equal(classifyToollessReply(reply, false), "announced", reply);
+    }
+  });
+
+  it("flags refusals and faked completions only on new user turns", () => {
+    const cases: Array<[string, FailedReply]> = [
+      ["I couldn't access the file-writing tool, so `hello.txt` has not been created.", "refusal"],
+      ["I’m unable to invoke the bridge’s file-writing tool through this chat interface.", "refusal"],
+      ["Created `hello.txt` containing `hi`.", "faked"],
+      ["(Done) Created `hello.txt` containing `hi`.", "faked"],
+    ];
+    for (const [reply, reason] of cases) {
+      assert.equal(classifyToollessReply(reply, true), reason, reply);
+      assert.equal(classifyToollessReply(reply, false), null, `after a tool result: ${reply}`);
     }
   });
 
@@ -22,22 +36,31 @@ describe("looksLikeToolRefusal", () => {
       "A ferryman carries people across a river.",
       "Sure! Which file should I edit?",
       "You can't divide by zero in JavaScript without getting Infinity.",
+      "Happy to help. Let me know if you need anything else.",
+      "I'll be honest: there's no backlog file here.",
       "",
-      `I can't ${"really ".repeat(100)}read files.`,
+      `I'll ${"really ".repeat(100)}read the file.`,
     ]) {
-      assert.equal(looksLikeToolRefusal(reply), false, reply);
+      assert.equal(classifyToollessReply(reply, true), null, reply);
     }
+  });
+
+  it("builds a nudge that quotes the failed reply", () => {
+    const nudge = retryNudge("announced", "I'll read BACKLOG.md.", "tool_call");
+    assert.match(nudge, /"I'll read BACKLOG\.md\."/);
+    assert.match(nudge, /only announced the next step/);
+    assert.match(nudge, /`tool_call` block/);
   });
 });
 
-describe("retryRefusals", () => {
-  const replies = (...scripts: ProviderEvent[][]) => {
-    let i = 0;
+describe("retryFailedReplies", () => {
+  const script = (...replies: ProviderEvent[][]) => {
+    const seen: Array<{ reason: FailedReply; text: string } | null> = [];
     return {
-      calls: () => i,
-      attempt: async function* () {
-        const script = scripts[Math.min(i++, scripts.length - 1)]!;
-        yield* script;
+      seen,
+      attempt: async function* (previous: { reason: FailedReply; text: string } | null) {
+        seen.push(previous);
+        yield* replies[Math.min(seen.length - 1, replies.length - 1)]!;
       },
     };
   };
@@ -46,46 +69,45 @@ describe("retryRefusals", () => {
     for await (const e of gen) out.push(e);
     return out;
   };
-  const refusal: ProviderEvent[] = [{ type: "text", text: "I can't access files." }, { type: "finish", reason: "stop" }];
+  const check = (text: string) => classifyToollessReply(text, false);
+  const announce: ProviderEvent[] = [{ type: "text", text: "I'll read BACKLOG.md." }, { type: "finish", reason: "stop" }];
   const call: ProviderEvent[] = [
-    { type: "text", text: "Writing it." },
-    { type: "tool_call", id: "c1", name: "write", arguments: "{}" },
+    { type: "tool_call", id: "c1", name: "read", arguments: '{"path":"BACKLOG.md"}' },
     { type: "finish", reason: "tool_calls" },
   ];
 
-  it("retries a refusal and returns the successful attempt only", async () => {
-    const r = replies(refusal, call);
-    const retries: number[] = [];
-    const out = await collect(retryRefusals(r.attempt, { maxAttempts: 3, onRetry: (_t, n) => retries.push(n) }));
+  it("retries with the failed reply and returns only the good attempt", async () => {
+    const s = script(announce, call);
+    const retries: string[] = [];
+    const out = await collect(retryFailedReplies(s.attempt, { maxAttempts: 3, check, onRetry: (r, _t, n) => retries.push(`${r}:${n}`) }));
     assert.deepEqual(out, call);
-    assert.equal(r.calls(), 2);
-    assert.deepEqual(retries, [2]);
+    assert.deepEqual(s.seen, [null, { reason: "announced", text: "I'll read BACKLOG.md." }]);
+    assert.deepEqual(retries, ["announced:2"]);
   });
 
   it("gives up after maxAttempts and returns the last reply", async () => {
-    const r = replies(refusal);
-    assert.deepEqual(await collect(retryRefusals(r.attempt, { maxAttempts: 3 })), refusal);
-    assert.equal(r.calls(), 3);
+    const s = script(announce);
+    assert.deepEqual(await collect(retryFailedReplies(s.attempt, { maxAttempts: 3, check })), announce);
+    assert.equal(s.seen.length, 3);
   });
 
   it("does not retry ordinary answers", async () => {
-    const answer: ProviderEvent[] = [{ type: "text", text: "Paris." }, { type: "finish", reason: "stop" }];
-    const r = replies(answer);
-    assert.deepEqual(await collect(retryRefusals(r.attempt, { maxAttempts: 3 })), answer);
-    assert.equal(r.calls(), 1);
+    const answer: ProviderEvent[] = [{ type: "text", text: "There are 3 items." }, { type: "finish", reason: "stop" }];
+    const s = script(answer);
+    assert.deepEqual(await collect(retryFailedReplies(s.attempt, { maxAttempts: 3, check })), answer);
+    assert.equal(s.seen.length, 1);
   });
 
   it("streams long replies without waiting for the end", async () => {
     const long = "x".repeat(500);
-    let released = false;
+    let finished = false;
     const attempt = async function* (): AsyncGenerator<ProviderEvent> {
       yield { type: "text", text: long };
-      released = true;
+      finished = true;
       yield { type: "finish", reason: "stop" };
     };
-    const gen = retryRefusals(attempt, { maxAttempts: 3 });
-    const first = await gen.next();
+    const first = await retryFailedReplies(attempt, { maxAttempts: 3, check }).next();
     assert.deepEqual(first.value, { type: "text", text: long });
-    assert.equal(released, false, "first chunk delivered before the reply finished");
+    assert.equal(finished, false);
   });
 });

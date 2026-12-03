@@ -2,7 +2,8 @@ import type { BrowserManager, Session } from "../../browser/manager.js";
 import { tapResponseStreams, type TapEvent } from "../../browser/stream-tap.js";
 import { toPrompt } from "../../prompt/transcript.js";
 import { emulateToolCalls } from "../../tools/emulate.js";
-import { retryRefusals } from "../../tools/guard.js";
+import { classifyToollessReply, retryFailedReplies, retryNudge } from "../../tools/guard.js";
+import { TOOL_CALL_TAG } from "../../tools/protocol.js";
 import { EventQueue } from "../../util/event-queue.js";
 import { contextLengthExceeded } from "../errors.js";
 import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.js";
@@ -64,19 +65,22 @@ export class ChatGPTProvider implements Provider {
         yield* this.#run(prompt, signal);
         return;
       }
-      const attempt = () => emulateToolCalls(this.#run(prompt, signal), activeTools);
-      // The model sometimes refuses to use its tools or pretends it already
-      // did; that only makes sense to catch when answering a new user turn
-      // (after a tool result, "Created hello.txt" is a legitimate summary).
-      if (messages.at(-1)?.role !== "user") {
-        yield* attempt();
-        return;
-      }
-      yield* retryRefusals(attempt, {
-        maxAttempts: MAX_ATTEMPTS,
-        onRetry: (text, next) =>
-          console.error(`chatgpt: reply looked like a tool refusal, retrying (${next}/${MAX_ATTEMPTS}): ${JSON.stringify(text.slice(0, 120))}`),
-      });
+      // The model sometimes refuses to use its tools, pretends it already
+      // did, or announces the next step ("I'll read X.") without calling the
+      // tool. Such replies are retried with a note explaining what was wrong.
+      const newTurn = messages.at(-1)?.role === "user";
+      yield* retryFailedReplies(
+        (previous) => {
+          const retryPrompt = previous ? `${prompt}\n\n${retryNudge(previous.reason, previous.text, TOOL_CALL_TAG)}` : prompt;
+          return emulateToolCalls(this.#run(retryPrompt, signal), activeTools);
+        },
+        {
+          maxAttempts: MAX_ATTEMPTS,
+          check: (text) => classifyToollessReply(text, newTurn),
+          onRetry: (reason, text, next) =>
+            console.error(`chatgpt: tool-less reply (${reason}), retrying ${next}/${MAX_ATTEMPTS}: ${JSON.stringify(text.slice(0, 120))}`),
+        },
+      );
     } finally {
       release();
     }
