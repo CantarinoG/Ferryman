@@ -9,9 +9,9 @@
       },
       "models": {
         "chatgpt": {
-          "name": "ChatGPT (web, logged out, max ~25k tokens)",
+          "name": "ChatGPT (web, logged out, max ~20k tokens)",
           "limit": {
-            "context": 25000,
+            "context": 20000,
             "output": 8000
           }
         },

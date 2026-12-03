@@ -14,8 +14,12 @@ const DEFAULT_URL = "https://chatgpt.com/";
 const STREAM_URL = /\/conversation(\/updates)?(\?|$)/;
 /** Attempts per request when the model refuses to use its tools. */
 const MAX_ATTEMPTS = 3;
-/** chatgpt.com (logged out) accepts prompts up to roughly 100k characters. */
-const LONG_PROMPT = 100_000;
+/**
+ * chatgpt.com (logged out) has a ~24k-token context window: ~100k characters
+ * of prose but only ~80k of dense code/JSON. A bare HTTP 400 for a prompt
+ * longer than this is treated as "too long".
+ */
+const LONG_PROMPT = 70_000;
 const SELECTORS = {
   composer: "textarea[name=prompt]",
   send: "[data-testid=send-button], button[aria-label='Send message']",
