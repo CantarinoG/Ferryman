@@ -1,4 +1,8 @@
-import type { BrowserManager, Session } from "../browser/manager.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Page } from "playwright-core";
+import { profileDir, type BrowserManager, type Session } from "../browser/manager.js";
 import { tapResponseStreams, type TapEvent } from "../browser/stream-tap.js";
 import { toPrompt } from "../prompt/transcript.js";
 import { emulateToolCalls } from "../tools/emulate.js";
@@ -37,6 +41,21 @@ export interface WebChatSite {
   streamUrl: RegExp;
   selectors: { composer: string; send: string };
   createParser(): StreamParser;
+  /** Use the saved login profile `profiles/<id>` instead of a fresh, logged-out session. */
+  profile?: boolean;
+  /** Runs once the message box is visible, before typing: e.g. pick a model. */
+  prepare?(page: Page): Promise<void>;
+  /**
+   * Prompts longer than `maxTyped` characters are uploaded as a .txt file
+   * (via `attach`) with `instruction` typed in the box instead.
+   */
+  upload?: {
+    maxTyped: number;
+    attach(page: Page, file: string): Promise<void>;
+    instruction: string;
+  };
+  /** Per-site timeout overrides. */
+  timeouts?: Partial<WebChatTimeouts>;
   /**
    * A bare HTTP error status when the reply stream opens. Returns the error
    * to throw, e.g. "too long" for very long prompts; null for a generic error.
@@ -83,7 +102,7 @@ export class WebChatProvider implements Provider {
     options: WebChatOptions = {},
   ) {
     this.id = site.id;
-    this.#timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts };
+    this.#timeouts = { ...DEFAULT_TIMEOUTS, ...site.timeouts, ...options.timeouts };
     this.#url = options.url ?? site.url;
   }
 
@@ -138,10 +157,11 @@ export class WebChatProvider implements Provider {
     const { name, selectors } = this.site;
     const tooLong = () => contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for ${name}.`);
     let session: Session | undefined;
+    let uploadDir: string | undefined;
     const closeSession = () => session?.close();
     signal.addEventListener("abort", closeSession, { once: true });
     try {
-      session = await this.browser.newSession();
+      session = await this.browser.newSession(this.site.profile ? { profile: profileDir(this.id) } : {});
       const { page } = session;
       const events = new EventQueue<TapEvent>();
       await tapResponseStreams(page, this.site.streamUrl, (e) => events.push(e));
@@ -153,7 +173,18 @@ export class WebChatProvider implements Provider {
       } catch {
         throw new Error(`${name} didn't show its message box (page title: "${await page.title().catch(() => "?")}"). It may be blocking the browser or have changed its layout.`);
       }
-      await composer.fill(prompt);
+      await this.site.prepare?.(page);
+      const upload = this.site.upload;
+      if (upload && prompt.length > upload.maxTyped) {
+        // Too long for the message box: send it as a file.
+        uploadDir = await mkdtemp(join(tmpdir(), "ferryman-"));
+        const file = join(uploadDir, "conversation.txt");
+        await writeFile(file, prompt);
+        await upload.attach(page, file);
+        await composer.fill(upload.instruction);
+      } else {
+        await composer.fill(prompt);
+      }
       const send = page.locator(selectors.send).first();
       await send.click({ timeout: this.#timeouts.start });
 
@@ -199,6 +230,7 @@ export class WebChatProvider implements Provider {
     } finally {
       signal.removeEventListener("abort", closeSession);
       await closeSession();
+      if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 }
