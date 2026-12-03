@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# Browser profiles / session data (contain login cookies — never commit)
+profiles/
+.auth/
+*.storageState.json
+
+# Playwright artifacts
+test-results/
+playwright-report/
+traces/
+
+# Logs & OS
+*.log
+.DS_Store
