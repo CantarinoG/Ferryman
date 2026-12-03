@@ -73,6 +73,10 @@ opencode run -m ferryman/echo "hello"
 
 or pick **Ferryman → Echo (test)** with `/models` inside OpenCode.
 
+> **`Model unavailable: ferryman/echo`?** OpenCode runs a background service that
+> caches its config. After editing `opencode.json`, run `opencode service restart`.
+> Also make sure Ferryman is running (`npm start`).
+
 ## Development
 
 ```sh
