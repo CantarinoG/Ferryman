@@ -14,7 +14,7 @@ test model; the ChatGPT adapter is next.
 
 ## Requirements
 
-- [Node.js](https://nodejs.org) 22 or newer (Windows, macOS and Linux are supported)
+- [Node.js](https://nodejs.org) 24 or newer (Windows, macOS and Linux are supported)
 
 ## Quick start
 

@@ -11,7 +11,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -26,7 +26,7 @@
     "url": "git+https://github.com/CantarinoG/Ferryman.git"
   },
   "devDependencies": {
-    "@types/node": "22.20.7",
+    "@types/node": "24.19.4",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   },
