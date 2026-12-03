@@ -66,7 +66,7 @@ ChatGPT conversation.
 
 ## Requirements
 
-- [Node.js](https://nodejs.org) 24 or newer (Windows, macOS and Linux are supported)
+- [Node.js](https://nodejs.org) 24 or newer (tested on Linux and Windows; macOS may work but is untested)
 - The [Camoufox](https://camoufox.com) browser, installed once after `npm install`:
 
   ```sh
