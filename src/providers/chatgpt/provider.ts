@@ -1,6 +1,7 @@
 import type { BrowserManager, Session } from "../../browser/manager.js";
 import { tapResponseStreams, type TapEvent } from "../../browser/stream-tap.js";
 import { toPrompt } from "../../prompt/transcript.js";
+import { emulateToolCalls } from "../../tools/emulate.js";
 import { EventQueue } from "../../util/event-queue.js";
 import { contextLengthExceeded } from "../errors.js";
 import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "../types.js";
@@ -48,11 +49,15 @@ export class ChatGPTProvider implements Provider {
     return [{ id: "chatgpt", ownedBy: "chatgpt.com" }];
   }
 
-  async *chat({ messages, signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
+  async *chat({ messages, tools = [], toolChoice = "auto", signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
     const release = await this.#acquire();
     try {
       if (signal.aborted) return;
-      yield* this.#run(toPrompt(messages), signal);
+      // chatgpt.com has no tool calling of its own: describe the tools in the
+      // prompt and turn the tool_call blocks it writes back into real calls.
+      const activeTools = toolChoice === "none" ? [] : tools;
+      const reply = this.#run(toPrompt(messages, { tools: activeTools, toolChoice }), signal);
+      yield* activeTools.length > 0 ? emulateToolCalls(reply, activeTools) : reply;
     } finally {
       release();
     }
