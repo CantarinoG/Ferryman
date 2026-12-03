@@ -93,6 +93,7 @@ export function createApp(registry: ProviderRegistry): Hono {
         messages: req.messages,
         ...(req.tools ? { tools: req.tools } : {}),
         toolChoice: parseToolChoice(req.tool_choice),
+        ...(typeof req.reasoning_effort === "string" ? { reasoningEffort: req.reasoning_effort } : {}),
         signal: abort.signal,
       })
       [Symbol.asyncIterator]();

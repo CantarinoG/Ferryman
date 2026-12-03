@@ -3,9 +3,20 @@ import type { BrowserManager } from "../../browser/manager.js";
 import { WebChatProvider, type WebChatOptions, type WebChatSite } from "../web-chat.js";
 import { QwenStreamParser } from "./stream-parser.js";
 
-/** The model and mode picked in chat.qwen.ai's menus before each request. */
+/** The model picked in chat.qwen.ai's menu before each request. */
 export const QWEN_MODEL = "Qwen4-Max";
-export const QWEN_MODE = "Thinking";
+
+export type QwenMode = "Fast" | "Auto" | "Thinking";
+
+/**
+ * chat.qwen.ai's mode for a requested reasoning effort (OpenCode's effort
+ * variants): low → Fast, medium → Auto, high → Thinking. Thinking by default.
+ */
+export function qwenMode(effort: string | undefined): QwenMode {
+  if (effort === "minimal" || effort === "low") return "Fast";
+  if (effort === "medium") return "Auto";
+  return "Thinking";
+}
 
 /** The message box refuses more than 131,072 characters; longer prompts go as a file. */
 const MAX_TYPED = 120_000;
@@ -26,12 +37,12 @@ async function choose(page: Page, what: string, trigger: ReturnType<Page["locato
   }
 }
 
-async function prepare(page: Page): Promise<void> {
+async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: string | undefined }): Promise<void> {
   if (await page.getByRole("button", { name: /^log in$/i }).first().isVisible().catch(() => false)) {
     throw new Error(NOT_LOGGED_IN);
   }
   await choose(page, "model", page.locator(".wms-trigger").first(), QWEN_MODEL);
-  await choose(page, "mode", page.getByText(/^(Auto|Thinking|Fast)$/).last(), QWEN_MODE);
+  await choose(page, "mode", page.getByText(/^(Auto|Thinking|Fast)$/).last(), qwenMode(reasoningEffort));
 }
 
 /**
@@ -82,7 +93,7 @@ export const QWEN_SITE: WebChatSite = {
   timeouts: { start: 120_000 },
 };
 
-/** chat.qwen.ai, signed in with a saved profile; Qwen4-Max with thinking. */
+/** chat.qwen.ai, signed in with a saved profile; Qwen4-Max, mode chosen by reasoning effort. */
 export class QwenProvider extends WebChatProvider {
   constructor(browser: BrowserManager, options: WebChatOptions = {}) {
     super(browser, QWEN_SITE, options);

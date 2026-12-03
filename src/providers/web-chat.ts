@@ -44,8 +44,8 @@ export interface WebChatSite {
   createParser(): StreamParser;
   /** Use the saved login profile `profiles/<id>` instead of a fresh, logged-out session. */
   profile?: boolean;
-  /** Runs once the message box is visible, before typing: e.g. pick a model. */
-  prepare?(page: Page): Promise<void>;
+  /** Runs once the message box is visible, before typing: e.g. pick a model or mode. */
+  prepare?(page: Page, request: { reasoningEffort?: string | undefined }): Promise<void>;
   /**
    * Prompts longer than `maxTyped` characters are uploaded as a .txt file
    * (via `attach`) with `instruction` typed in the box instead.
@@ -111,7 +111,7 @@ export class WebChatProvider implements Provider {
     return this.site.models;
   }
 
-  async *chat({ messages, tools = [], toolChoice = "auto", signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
+  async *chat({ messages, tools = [], toolChoice = "auto", reasoningEffort, signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
     const release = await this.#acquire();
     try {
       if (signal.aborted) return;
@@ -121,7 +121,7 @@ export class WebChatProvider implements Provider {
       const activeTools = toolChoice === "none" ? [] : tools;
       const prompt = toPrompt(messages, { tools: activeTools, toolChoice });
       if (activeTools.length === 0) {
-        yield* this.#run(prompt, signal);
+        yield* this.#run(prompt, reasoningEffort, signal);
         return;
       }
       // The model sometimes refuses to use its tools, pretends it already
@@ -131,7 +131,7 @@ export class WebChatProvider implements Provider {
       yield* retryFailedReplies(
         (previous) => {
           const retryPrompt = previous ? `${prompt}\n\n${retryNudge(previous.reason, previous.text, TOOL_CALL_TAG)}` : prompt;
-          return emulateToolCalls(this.#run(retryPrompt, signal), activeTools);
+          return emulateToolCalls(this.#run(retryPrompt, reasoningEffort, signal), activeTools);
         },
         {
           maxAttempts: MAX_ATTEMPTS,
@@ -154,7 +154,7 @@ export class WebChatProvider implements Provider {
     return release;
   }
 
-  async *#run(prompt: string, signal: AbortSignal): AsyncIterable<ProviderEvent> {
+  async *#run(prompt: string, reasoningEffort: string | undefined, signal: AbortSignal): AsyncIterable<ProviderEvent> {
     const { name, selectors } = this.site;
     const tooLong = () => contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for ${name}.`);
     let session: Session | undefined;
@@ -174,7 +174,7 @@ export class WebChatProvider implements Provider {
       } catch {
         throw new Error(`${name} didn't show its message box (page title: "${await page.title().catch(() => "?")}"). It may be blocking the browser or have changed its layout.`);
       }
-      await this.site.prepare?.(page);
+      await this.site.prepare?.(page, { reasoningEffort });
       const upload = this.site.upload;
       if (upload && prompt.length > upload.maxTyped) {
         // Too long for the message box: send it as a file.

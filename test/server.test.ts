@@ -233,3 +233,28 @@ describe("reasoning", () => {
     assert.ok(firstAnswer > deltas.findLastIndex((d) => d.reasoning_content), "reasoning comes first");
   });
 });
+
+describe("reasoning effort", () => {
+  const seen: Array<string | undefined> = [];
+  const recorder: Provider = {
+    id: "recorder",
+    models: () => [{ id: "recorder", ownedBy: "test" }],
+    async *chat({ reasoningEffort }) {
+      seen.push(reasoningEffort);
+      yield { type: "text", text: "ok" };
+      yield { type: "finish", reason: "stop" };
+    },
+  };
+  const effortApp = createApp(new ProviderRegistry().register(recorder));
+
+  it("passes reasoning_effort to the provider", async () => {
+    for (const extra of [{ reasoning_effort: "high" }, {}, { reasoning_effort: 7 }]) {
+      await effortApp.request("/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "recorder", messages: [{ role: "user", content: "x" }], ...extra }),
+      });
+    }
+    assert.deepEqual(seen, ["high", undefined, undefined], "only string values are passed on");
+  });
+});

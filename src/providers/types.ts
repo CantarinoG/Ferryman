@@ -13,6 +13,8 @@ export interface ProviderRequest {
   messages: ChatMessage[];
   tools?: ToolDefinition[];
   toolChoice?: ToolChoice;
+  /** How hard the model should think, as the client asked (e.g. "low", "medium", "high"). */
+  reasoningEffort?: string;
   /** Fires when the client disconnects; providers should stop work promptly. */
   signal: AbortSignal;
 }

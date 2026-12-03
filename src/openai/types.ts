@@ -43,6 +43,8 @@ export interface ChatCompletionRequest {
   stream_options?: { include_usage?: boolean };
   tools?: ToolDefinition[];
   tool_choice?: unknown;
+  /** "low" | "medium" | "high" etc.; sent by clients such as OpenCode for effort variants. */
+  reasoning_effort?: unknown;
   temperature?: number;
   max_tokens?: number;
   max_completion_tokens?: number;

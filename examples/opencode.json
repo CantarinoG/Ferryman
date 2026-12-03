@@ -13,6 +13,18 @@
           "limit": {
             "context": 200000,
             "output": 16000
+          },
+          "reasoning": true,
+          "variants": {
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            }
           }
         },
         "chatgpt": {

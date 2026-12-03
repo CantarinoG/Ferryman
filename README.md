@@ -150,7 +150,13 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "models": {
         "qwen": {
           "name": "Qwen4-Max Thinking (web, signed in, max ~200k tokens)",
-          "limit": { "context": 200000, "output": 16000 }
+          "limit": { "context": 200000, "output": 16000 },
+          "reasoning": true,
+          "variants": {
+            "low": { "reasoningEffort": "low" },
+            "medium": { "reasoningEffort": "medium" },
+            "high": { "reasoningEffort": "high" }
+          }
         },
         "chatgpt": {
           "name": "ChatGPT (web, logged out, max ~20k tokens)",
@@ -173,6 +179,11 @@ or pick a **Ferryman** model with `/models` inside OpenCode.
 
 The `limit.context` value tells OpenCode how big the model's context is, so it
 can compact long conversations before they exceed what the site accepts.
+
+The `variants` make OpenCode's effort setting work for Qwen: OpenCode sends
+`reasoning_effort` and Ferryman picks chat.qwen.ai's mode to match:
+**low → Fast**, **medium → Auto**, **high → Thinking** (Thinking when no effort
+is chosen). On the command line, pick one with `-m ferryman/qwen#low`.
 
 > **`Model unavailable: ferryman/echo`?** OpenCode runs a background service that
 > caches its config. After editing `opencode.json`, run `opencode service restart`.
