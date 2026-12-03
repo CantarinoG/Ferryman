@@ -16,7 +16,7 @@ an `echo` test model. Tool calling (so OpenCode can edit files) is next.
 
 | Model     | Backend                                  | Notes |
 | --------- | ---------------------------------------- | ----- |
-| `chatgpt` | [chatgpt.com](https://chatgpt.com), logged out | Whatever model ChatGPT serves anonymous users. Streams Markdown. |
+| `chatgpt` | [chatgpt.com](https://chatgpt.com), logged out | Whatever model ChatGPT serves anonymous users. Streams Markdown. Prompts up to **~100k characters (≈ 25k tokens)**. |
 | `echo`    | built in                                 | Replies with your last message; for testing. |
 
 How `chatgpt` works: each request opens a fresh, private browser session on
@@ -30,7 +30,9 @@ Limitations:
 - Each request starts a new ChatGPT conversation: the whole history is sent
   every time (the same way the OpenAI API works), which adds a few seconds of
   overhead per request.
-- Anonymous ChatGPT has its own rate and length limits.
+- Anonymous ChatGPT accepts prompts up to roughly 100k characters (≈ 25k tokens,
+  since Ferryman counts ~4 characters per token). Longer prompts get an
+  OpenAI-style `400 context_length_exceeded` error. It also has its own rate limits.
 - Tool calls aren't supported yet: tools are described to the model as text only.
 
 ## Requirements
@@ -95,7 +97,10 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "name": "Ferryman",
       "options": { "baseURL": "http://127.0.0.1:8642/v1" },
       "models": {
-        "chatgpt": { "name": "ChatGPT (web, logged out)" },
+        "chatgpt": {
+          "name": "ChatGPT (web, logged out, max ~100k chars ≈ 25k tokens)",
+          "limit": { "context": 25000, "output": 8000 }
+        },
         "echo": { "name": "Echo (test)" }
       }
     }
@@ -109,7 +114,10 @@ Then, with Ferryman running:
 opencode run -m ferryman/chatgpt "hello"
 ```
 
-or pick **Ferryman → ChatGPT (web, logged out)** with `/models` inside OpenCode.
+or pick **Ferryman → ChatGPT (web, logged out, …)** with `/models` inside OpenCode.
+
+The `limit.context` value tells OpenCode how big the model's context is, so it
+can compact long conversations before they exceed what chatgpt.com accepts.
 
 > **`Model unavailable: ferryman/echo`?** OpenCode runs a background service that
 > caches its config. After editing `opencode.json`, run `opencode service restart`.
