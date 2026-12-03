@@ -10,6 +10,7 @@ export interface Config {
 export const DEFAULTS: Config = { host: "127.0.0.1", port: 8642, headless: true };
 
 export const HELP = `Usage: ferryman [options]
+       ferryman login <site>    Sign in to a site in a visible browser (sites: qwen)
 
 Bridge LLM web chat UIs to an OpenAI-compatible API.
 

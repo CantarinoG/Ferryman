@@ -6,12 +6,34 @@ import { BrowserManager } from "./browser/manager.js";
 import { ConfigError, HELP, parseConfig } from "./config.js";
 import { ChatGPTProvider } from "./providers/chatgpt/provider.js";
 import { EchoProvider } from "./providers/echo.js";
+import { login } from "./login.js";
+import { QWEN_SITE, QwenProvider } from "./providers/qwen/provider.js";
 import { ProviderRegistry } from "./providers/registry.js";
 import { createApp } from "./server.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
+/** Sites that need a signed-in profile; `ferryman login <site>` sets one up. */
+const LOGIN_SITES = { qwen: QWEN_SITE };
+
 function main(): void {
+  const [command, siteId, ...extra] = process.argv.slice(2);
+  if (command === "login") {
+    const site = LOGIN_SITES[siteId as keyof typeof LOGIN_SITES];
+    if (!site || extra.length > 0) {
+      console.error(`Usage: ferryman login <site>\nSites: ${Object.keys(LOGIN_SITES).join(", ")}`);
+      process.exit(2);
+    }
+    login(site).then(
+      () => process.exit(0),
+      (err: Error) => {
+        console.error(`ferryman: ${err.message}`);
+        process.exit(1);
+      },
+    );
+    return;
+  }
+
   let parsed;
   try {
     parsed = parseConfig(process.argv.slice(2));
@@ -27,7 +49,8 @@ function main(): void {
 
   const { host, port, headless } = parsed.config;
   const browser = new BrowserManager({ headless });
-  const registry = new ProviderRegistry().register(new EchoProvider()).register(new ChatGPTProvider(browser));
+  const registry = new ProviderRegistry().register(new EchoProvider()).register(new ChatGPTProvider(browser))
+    .register(new QwenProvider(browser));
   const app = createApp(registry);
 
   const server = serve({ fetch: app.fetch, hostname: host, port }, (info: AddressInfo) => {

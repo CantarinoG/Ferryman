@@ -1,0 +1,90 @@
+import type { Page } from "playwright-core";
+import type { BrowserManager } from "../../browser/manager.js";
+import { WebChatProvider, type WebChatOptions, type WebChatSite } from "../web-chat.js";
+import { QwenStreamParser } from "./stream-parser.js";
+
+/** The model and mode picked in chat.qwen.ai's menus before each request. */
+export const QWEN_MODEL = "Qwen4-Max";
+export const QWEN_MODE = "Thinking";
+
+/** The message box refuses more than 131,072 characters; longer prompts go as a file. */
+const MAX_TYPED = 120_000;
+
+const NOT_LOGGED_IN =
+  "chat.qwen.ai isn't logged in. Run `npm start -- login qwen`, sign in in the window that opens, close it, then restart Ferryman.";
+
+/** Opens a dropdown via `trigger` and picks `option`, unless it's already selected. */
+async function choose(page: Page, what: string, trigger: ReturnType<Page["locator"]>, option: string): Promise<void> {
+  const current = (await trigger.innerText({ timeout: 10_000 }).catch(() => "")).trim();
+  if (current.split("\n")[0] === option) return;
+  await trigger.click({ timeout: 10_000 });
+  try {
+    await page.getByText(option, { exact: true }).last().click({ timeout: 10_000 });
+  } catch {
+    await page.keyboard.press("Escape").catch(() => {});
+    throw new Error(`chat.qwen.ai doesn't offer the ${what} "${option}" (currently "${current}"). It may need a different account, or the page changed.`);
+  }
+}
+
+async function prepare(page: Page): Promise<void> {
+  if (await page.getByRole("button", { name: /^log in$/i }).first().isVisible().catch(() => false)) {
+    throw new Error(NOT_LOGGED_IN);
+  }
+  await choose(page, "model", page.locator(".wms-trigger").first(), QWEN_MODEL);
+  await choose(page, "mode", page.getByText(/^(Auto|Thinking|Fast)$/).last(), QWEN_MODE);
+}
+
+/**
+ * Attaches a file like a person would: "+" → "Upload attachment" → file dialog.
+ * The menu animates open, and a click during the animation can miss, so wait
+ * for the item and retry a few times.
+ */
+async function attach(page: Page, file: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await page.locator(".mode-select-open").first().click({ timeout: 10_000 });
+      const item = page.getByText("Upload attachment", { exact: false }).first();
+      await item.waitFor({ state: "visible", timeout: 10_000 });
+      await page.waitForTimeout(500);
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), item.click({ timeout: 10_000 })]);
+      await chooser.setFiles(file);
+      break;
+    } catch (err) {
+      await page.keyboard.press("Escape").catch(() => {});
+      if (attempt >= 3) throw new Error(`Couldn't attach the conversation file on chat.qwen.ai: ${(err as Error).message.split("\n")[0]}`);
+      await page.waitForTimeout(1000);
+    }
+  }
+  const name = file.split(/[\\/]/).pop()!;
+  await page.getByText(name).first().waitFor({ timeout: 60_000 });
+}
+
+export const QWEN_SITE: WebChatSite = {
+  id: "qwen",
+  name: "chat.qwen.ai",
+  url: "https://chat.qwen.ai/",
+  models: [{ id: "qwen", ownedBy: "chat.qwen.ai" }],
+  streamUrl: /\/api\/v2\/chat\/completions(\?|$)/,
+  selectors: {
+    composer: "textarea:visible",
+    send: "button.send-button",
+  },
+  createParser: () => new QwenStreamParser(),
+  profile: true,
+  prepare,
+  upload: {
+    maxTyped: MAX_TYPED,
+    attach,
+    instruction:
+      "The attached file conversation.txt holds our whole conversation so far, including your instructions and any tools. Read all of it, then reply to the last message as the assistant, following those instructions exactly.",
+  },
+  // Uploading and parsing a large file can take a while before the reply starts.
+  timeouts: { start: 120_000 },
+};
+
+/** chat.qwen.ai, signed in with a saved profile; Qwen4-Max with thinking. */
+export class QwenProvider extends WebChatProvider {
+  constructor(browser: BrowserManager, options: WebChatOptions = {}) {
+    super(browser, QWEN_SITE, options);
+  }
+}
