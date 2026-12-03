@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "ferryman": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ferryman",
+      "options": { "baseURL": "http://127.0.0.1:8642/v1" },
+      "models": {
+        "echo": { "name": "Echo (test)" }
+      }
+    }
+  }
+}
