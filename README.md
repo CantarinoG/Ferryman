@@ -9,8 +9,29 @@ Ferryman is a bridge that drives LLM **web chat interfaces** through a real brow
 
 ## Status
 
-🚧 Early development. The OpenAI-compatible server works with a built-in `echo`
-test model; the ChatGPT adapter is next.
+🚧 Early development. Working today: **ChatGPT** (logged out) with streaming, plus
+an `echo` test model. Tool calling (so OpenCode can edit files) is next.
+
+## Models
+
+| Model     | Backend                                  | Notes |
+| --------- | ---------------------------------------- | ----- |
+| `chatgpt` | [chatgpt.com](https://chatgpt.com), logged out | Whatever model ChatGPT serves anonymous users. Streams Markdown. |
+| `echo`    | built in                                 | Replies with your last message; for testing. |
+
+How `chatgpt` works: each request opens a fresh, private browser session on
+chatgpt.com, sends the conversation as a single message and streams the reply
+back by reading the page's own response stream (so you get real Markdown, not
+scraped page text).
+
+Limitations:
+
+- One request at a time; others wait in line.
+- Each request starts a new ChatGPT conversation: the whole history is sent
+  every time (the same way the OpenAI API works), which adds a few seconds of
+  overhead per request.
+- Anonymous ChatGPT has its own rate and length limits.
+- Tool calls aren't supported yet: tools are described to the model as text only.
 
 ## Requirements
 
@@ -43,7 +64,7 @@ The server listens on `http://127.0.0.1:8642/v1` by default.
 ```sh
 curl http://127.0.0.1:8642/v1/chat/completions \
   -H "content-type: application/json" \
-  -d '{"model":"echo","messages":[{"role":"user","content":"hello"}]}'
+  -d '{"model":"chatgpt","messages":[{"role":"user","content":"hello"}]}'
 ```
 
 ### Options
@@ -74,6 +95,7 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "name": "Ferryman",
       "options": { "baseURL": "http://127.0.0.1:8642/v1" },
       "models": {
+        "chatgpt": { "name": "ChatGPT (web, logged out)" },
         "echo": { "name": "Echo (test)" }
       }
     }
@@ -84,10 +106,10 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
 Then, with Ferryman running:
 
 ```sh
-opencode run -m ferryman/echo "hello"
+opencode run -m ferryman/chatgpt "hello"
 ```
 
-or pick **Ferryman → Echo (test)** with `/models` inside OpenCode.
+or pick **Ferryman → ChatGPT (web, logged out)** with `/models` inside OpenCode.
 
 > **`Model unavailable: ferryman/echo`?** OpenCode runs a background service that
 > caches its config. After editing `opencode.json`, run `opencode service restart`.
