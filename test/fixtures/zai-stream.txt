@@ -1,0 +1,17 @@
+data: {"type":"chat:completion","data":{"delta_content":"The user wants a simple","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":" markdown response: a markdown","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":" list with three fruits,","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":" then a short `code","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":"` span, and a","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":" fenced js block printing \"","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":"hi\". No tools needed","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":". Just produce the markdown","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":".","phase":"thinking"}}
+data: {"type":"chat:completion","data":{"delta_content":"- Apple\n- Banana","phase":"answer"}}
+data: {"type":"chat:completion","data":{"delta_content":"\n- Cherry\n\nHere","phase":"answer"}}
+data: {"type":"chat:completion","data":{"delta_content":" is a `code span","phase":"answer"}}
+data: {"type":"chat:completion","data":{"delta_content":"` example.\n\n```js","phase":"answer"}}
+data: {"type":"chat:completion","data":{"delta_content":"\nconsole.log(\"hi","phase":"answer"}}
+data: {"type":"chat:completion","data":{"phase":"other","usage":{"prompt_tokens":512,"completion_tokens":70,"total_tokens":582,"prompt_tokens_details":{}}}}
+data: {"type":"chat:completion","data":{"delta_content":"\");\n```","phase":"answer"}}
+data: {"type":"chat:completion","data":{"phase":"done","done":true}}
