@@ -41,8 +41,18 @@ async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: stri
   if (await page.getByRole("button", { name: /^log in$/i }).first().isVisible().catch(() => false)) {
     throw new Error(NOT_LOGGED_IN);
   }
-  await choose(page, "model", page.locator(".wms-trigger").first(), QWEN_MODEL);
-  await choose(page, "mode", page.getByText(/^(Auto|Thinking|Fast)$/).last(), qwenMode(reasoningEffort));
+  // Picking a mode switches the model back to the site's default, so pick the
+  // mode first and the model second, then check that both stuck.
+  const mode = qwenMode(reasoningEffort);
+  const modeTrigger = page.getByText(/^(Auto|Thinking|Fast)$/).last();
+  const modelTrigger = page.locator(".wms-trigger").first();
+  await choose(page, "mode", modeTrigger, mode);
+  await choose(page, "model", modelTrigger, QWEN_MODEL);
+  const picked = async (trigger: ReturnType<Page["locator"]>) => (await trigger.innerText({ timeout: 10_000 }).catch(() => "")).trim().split("\n")[0];
+  const [model, got] = [await picked(modelTrigger), await picked(modeTrigger)];
+  if (model !== QWEN_MODEL || got !== mode) {
+    throw new Error(`chat.qwen.ai didn't keep the chosen model and mode (wanted ${QWEN_MODEL} ${mode}, got ${model} ${got}). The page may have changed.`);
+  }
 }
 
 /**
