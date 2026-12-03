@@ -68,6 +68,8 @@ export class BrowserManager {
   #browser: Promise<Browser> | null = null;
   /** One running browser per saved profile, keyed by profile folder. */
   #profiles = new Map<string, Promise<BrowserContext>>();
+  /** Profile pages handed out to sessions and not yet closed. */
+  #busy = new WeakSet<Page>();
   #closed = false;
 
   constructor(
@@ -127,12 +129,23 @@ export class BrowserManager {
       launching = started;
     }
     const ctx = await launching;
-    const page = await ctx.newPage();
+    // A persistent browser opens with a blank page (a window, when headed).
+    // Use a free blank page before opening another, so there's one window.
+    const free = ctx.pages().find((p) => !this.#busy.has(p) && !p.isClosed() && p.url() === "about:blank");
+    const page = free ?? (await ctx.newPage());
+    this.#busy.add(page);
+    const close = async () => {
+      this.#busy.delete(page);
+      // Closing the last page would close the window; blank it for reuse instead.
+      const last = ctx.pages().filter((p) => !p.isClosed()).length <= 1;
+      if (last) await page.goto("about:blank").catch(() => page.close().catch(() => {}));
+      else await page.close().catch(() => {});
+    };
     try {
       await page.setViewportSize(DESKTOP_VIEWPORT);
-      return { page, close: () => page.close().catch(() => {}) };
+      return { page, close };
     } catch (err) {
-      await page.close().catch(() => {});
+      await close();
       throw err;
     }
   }

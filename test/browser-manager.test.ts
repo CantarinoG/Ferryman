@@ -100,16 +100,39 @@ describe("BrowserManager", () => {
 });
 
 /** Minimal stand-in for a persistent (saved-profile) Playwright BrowserContext. */
+interface FakePage {
+  closed: boolean;
+  viewport: unknown;
+  url: string;
+}
+
+/** A persistent browser: like the real one, it starts with one blank page. */
 class FakeProfileContext extends EventEmitter {
   closed = false;
-  pages: Array<{ closed: boolean; viewport: unknown }> = [];
-  async newPage() {
-    const p = { closed: false, viewport: null as unknown };
-    this.pages.push(p);
-    return {
+  opened: FakePage[] = [];
+  #handles = new Map<FakePage, object>();
+  constructor() {
+    super();
+    this.#open();
+  }
+  #open() {
+    const p: FakePage = { closed: false, viewport: null, url: "about:blank" };
+    this.opened.push(p);
+    const handle = {
       setViewportSize: async (v: unknown) => void (p.viewport = v),
       close: async () => void (p.closed = true),
+      isClosed: () => p.closed,
+      url: () => p.url,
+      goto: async (url: string) => void (p.url = url),
     };
+    this.#handles.set(p, handle);
+    return handle;
+  }
+  pages() {
+    return this.opened.filter((p) => !p.closed).map((p) => this.#handles.get(p));
+  }
+  async newPage() {
+    return this.#open();
   }
   async close() {
     this.closed = true;
@@ -137,12 +160,26 @@ describe("BrowserManager saved profiles", () => {
     assert.deepEqual(p.launched.map((l) => l.dir), ["/x/qwen", "/x/other"]);
     assert.equal(f.calls(), 0, "the plain browser is not started for profile sessions");
     const qwen = p.launched[0]!.ctx;
-    assert.equal(qwen.pages.length, 2);
-    assert.deepEqual(qwen.pages[0]!.viewport, DESKTOP_VIEWPORT);
+    assert.equal(qwen.opened.length, 2, "the first session uses the browser's own blank page");
+    assert.deepEqual(qwen.opened[0]!.viewport, DESKTOP_VIEWPORT);
     await a.close();
-    assert.equal(qwen.pages[0]!.closed, true, "closing a session closes only its tab");
+    assert.equal(qwen.opened.filter((pg) => pg.closed).length, 1, "closing a session closes only its tab");
     assert.equal(qwen.closed, false);
     void b;
+  });
+
+  it("keeps one window per profile: reuses the blank page and blanks the last page instead of closing it", async () => {
+    const p = fakeProfileLauncher();
+    const m = new BrowserManager({ headless: false }, fakeLauncher().launch, p.launch);
+    const first = await m.newSession({ profile: "/x/qwen" });
+    const ctx = p.launched[0]!.ctx;
+    await first.page.goto("https://chat.example/");
+    await first.close();
+    assert.equal(ctx.opened.length, 1, "no second window was opened");
+    assert.equal(ctx.opened[0]!.closed, false, "the only page stays open");
+    assert.equal(ctx.opened[0]!.url, "about:blank");
+    await m.newSession({ profile: "/x/qwen" });
+    assert.equal(ctx.opened.length, 1, "the next session reuses it");
   });
 
   it("relaunches a profile browser that was closed, and closes all on shutdown", async () => {
