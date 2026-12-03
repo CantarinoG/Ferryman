@@ -76,6 +76,16 @@ describe("ChatGPTStreamParser", () => {
     });
     assert.equal(tooLarge.results.length, 1, "nothing after the error");
 
+    const tooLong = run([
+      JSON.stringify({ type: "diagnostic", kind: "source_submission_unavailable", payload: '{"status":413}' }),
+      JSON.stringify({ type: "control", detail: { kind: "failed", upstreamHttpStatus: 413, upstreamErrorCode: "message_length_exceeds_limit", failureReason: "server_upstream_response_status" } }),
+    ]);
+    assert.deepEqual(tooLong.results[0], {
+      type: "error",
+      code: "input_too_large",
+      message: "The prompt is too long for chatgpt.com (message_length_exceeds_limit).",
+    });
+
     const other = run([control({ terminalKind: "failed", upstreamErrorCode: "rate_limited" })]);
     assert.deepEqual(other.results[0], { type: "error", code: "rate_limited", message: "chatgpt.com failed to reply (failed, rate_limited)." });
 
