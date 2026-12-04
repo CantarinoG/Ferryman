@@ -109,6 +109,8 @@ interface FakePage {
 /** A persistent browser: like the real one, it starts with one blank page. */
 class FakeProfileContext extends EventEmitter {
   closed = false;
+  /** Quit without emitting "close", like a browser whose window was shut. */
+  dead = false;
   opened: FakePage[] = [];
   #handles = new Map<FakePage, object>();
   constructor() {
@@ -124,14 +126,17 @@ class FakeProfileContext extends EventEmitter {
       isClosed: () => p.closed,
       url: () => p.url,
       goto: async (url: string) => void (p.url = url),
+      bringToFront: async () => {},
     };
     this.#handles.set(p, handle);
     return handle;
   }
   pages() {
+    if (this.dead) return [];
     return this.opened.filter((p) => !p.closed).map((p) => this.#handles.get(p));
   }
   async newPage() {
+    if (this.dead) throw new Error("Target page, context or browser has been closed");
     return this.#open();
   }
   async close() {
@@ -191,6 +196,32 @@ describe("BrowserManager saved profiles", () => {
     assert.equal(p.launched.length, 2);
     await m.close();
     assert.equal(p.launched[1]!.ctx.closed, true);
+  });
+
+  it("discarding a session closes its page but keeps the browser up with a fresh blank page", async () => {
+    const p = fakeProfileLauncher();
+    const m = new BrowserManager({ headless: false }, fakeLauncher().launch, p.launch);
+    const s = await m.newSession({ profile: "/x/qwen" });
+    const ctx = p.launched[0]!.ctx;
+    await s.page.goto("https://chat.example/");
+    await s.close({ discard: true });
+    assert.equal(ctx.opened[0]!.closed, true, "the cancelled page is closed");
+    assert.equal(ctx.opened.length, 2);
+    assert.equal(ctx.opened[1]!.closed, false, "a blank page keeps the browser up");
+    await s.close();
+    assert.equal(ctx.opened.length, 2, "closing again does nothing");
+    await m.newSession({ profile: "/x/qwen" });
+    assert.equal(ctx.opened.length, 2, "the next session reuses the blank page");
+  });
+
+  it("starts a fresh browser when the old one quit without saying so", async () => {
+    const p = fakeProfileLauncher();
+    const m = new BrowserManager({ headless: false }, fakeLauncher().launch, p.launch);
+    await (await m.newSession({ profile: "/x/qwen" })).close();
+    p.launched[0]!.ctx.dead = true;
+    await m.newSession({ profile: "/x/qwen" });
+    assert.equal(p.launched.length, 2);
+    assert.equal(p.launched[1]!.ctx.opened.length, 1);
   });
 
   it("keeps profiles in FERRYMAN_PROFILES or the Ferryman folder", () => {

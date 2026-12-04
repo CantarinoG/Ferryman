@@ -55,7 +55,12 @@ export const camoufoxProfileLauncher: ProfileLauncher = async ({ headless, profi
 /** An isolated browser context (own cookies/storage) with one page. */
 export interface Session {
   page: Page;
-  close(): Promise<void>;
+  /**
+   * Ends the session. `discard` closes its page even when it could be kept
+   * for reuse, so anything still running on it stops at once (e.g. when the
+   * request was cancelled).
+   */
+  close(options?: { discard?: boolean }): Promise<void>;
 }
 
 /**
@@ -114,6 +119,20 @@ export class BrowserManager {
 
   async #profileSession(dir: string): Promise<Session> {
     if (this.#closed) throw new Error("Browser manager is closed.");
+    try {
+      return await this.#openProfilePage(dir, await this.#profileContext(dir));
+    } catch (err) {
+      if (this.#closed) throw err;
+      // The browser may have quit without saying so (e.g. its window was
+      // closed): forget it and start a fresh one.
+      const stale = this.#profiles.get(dir);
+      this.#profiles.delete(dir);
+      void stale?.then((ctx) => ctx.close()).catch(() => {});
+      return this.#openProfilePage(dir, await this.#profileContext(dir));
+    }
+  }
+
+  #profileContext(dir: string): Promise<BrowserContext> {
     let launching = this.#profiles.get(dir);
     if (!launching) {
       const started = this.launchProfile({ ...this.options, profileDir: dir }).then((ctx) => {
@@ -128,24 +147,39 @@ export class BrowserManager {
       this.#profiles.set(dir, started);
       launching = started;
     }
-    const ctx = await launching;
+    return launching;
+  }
+
+  async #openProfilePage(_dir: string, ctx: BrowserContext): Promise<Session> {
     // A persistent browser opens with a blank page (a window, when headed).
     // Use a free blank page before opening another, so there's one window.
     const free = ctx.pages().find((p) => !this.#busy.has(p) && !p.isClosed() && p.url() === "about:blank");
-    const page = free ?? (await ctx.newPage());
+    const page = free ?? (await withTimeout(ctx.newPage(), 15_000, "opening a browser page"));
     this.#busy.add(page);
-    const close = async () => {
+    let ended = false;
+    const close = async ({ discard = false }: { discard?: boolean } = {}) => {
+      if (ended) return;
+      ended = true;
       this.#busy.delete(page);
-      // Closing the last page would close the window; blank it for reuse instead.
+      // Closing the last page would close the window and quit the browser.
       const last = ctx.pages().filter((p) => !p.isClosed()).length <= 1;
-      if (last) await page.goto("about:blank").catch(() => page.close().catch(() => {}));
-      else await page.close().catch(() => {});
+      if (last && !discard) {
+        // Blank it for reuse (and leave it as is if that fails).
+        await page.goto("about:blank").catch(() => {});
+        return;
+      }
+      // Open a fresh blank page first, so the browser stays up.
+      if (last) await withTimeout(ctx.newPage(), 15_000, "opening a browser page").catch(() => {});
+      await page.close().catch(() => {});
     };
     try {
-      await page.setViewportSize(DESKTOP_VIEWPORT);
+      await withTimeout(page.setViewportSize(DESKTOP_VIEWPORT), 15_000, "setting up the browser page");
+      // When headed, show the window: Firefox won't open file dialogs for a window in the background.
+      if (!this.options.headless) await page.bringToFront().catch(() => {});
       return { page, close };
     } catch (err) {
-      await close();
+      this.#busy.delete(page);
+      await page.close().catch(() => {});
       throw err;
     }
   }
@@ -167,4 +201,15 @@ export class BrowserManager {
     }
     return this.#browser;
   }
+}
+
+/** Rejects if `promise` takes longer than `ms` (a browser that quit can leave calls hanging). */
+function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out ${what}.`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
