@@ -111,38 +111,47 @@ export class WebChatProvider implements Provider {
     return this.site.models;
   }
 
-  async *chat({ messages, tools = [], toolChoice = "auto", reasoningEffort, signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
+  async *chat(request: ProviderRequest): AsyncIterable<ProviderEvent> {
     const release = await this.#acquire();
     try {
-      if (signal.aborted) return;
-      // Chat sites have no tool calling of their own: describe the tools in
-      // the prompt and turn the tool_call blocks the model writes back into
-      // real calls.
-      const activeTools = toolChoice === "none" ? [] : tools;
-      const prompt = toPrompt(messages, { tools: activeTools, toolChoice });
-      if (activeTools.length === 0) {
-        yield* this.#run(prompt, reasoningEffort, signal);
-        return;
+      // Once the client has left, emit nothing more: stop right away so the
+      // site is free for the next request.
+      for await (const event of this.#chat(request)) {
+        if (request.signal.aborted) return;
+        yield event;
       }
-      // The model sometimes refuses to use its tools, pretends it already
-      // did, or announces the next step ("I'll read X.") without calling the
-      // tool. Such replies are retried with a note explaining what was wrong.
-      const newTurn = messages.at(-1)?.role === "user";
-      yield* retryFailedReplies(
-        (previous) => {
-          const retryPrompt = previous ? `${prompt}\n\n${retryNudge(previous.reason, previous.text, TOOL_CALL_TAG)}` : prompt;
-          return emulateToolCalls(this.#run(retryPrompt, reasoningEffort, signal), activeTools);
-        },
-        {
-          maxAttempts: MAX_ATTEMPTS,
-          check: (text) => classifyToollessReply(text, newTurn),
-          onRetry: (reason, text, next) =>
-            console.error(`${this.id}: tool-less reply (${reason}), retrying ${next}/${MAX_ATTEMPTS}: ${JSON.stringify(text.slice(0, 120))}`),
-        },
-      );
     } finally {
       release();
     }
+  }
+
+  async *#chat({ messages, tools = [], toolChoice = "auto", reasoningEffort, signal }: ProviderRequest): AsyncIterable<ProviderEvent> {
+    if (signal.aborted) return;
+    // Chat sites have no tool calling of their own: describe the tools in
+    // the prompt and turn the tool_call blocks the model writes back into
+    // real calls.
+    const activeTools = toolChoice === "none" ? [] : tools;
+    const prompt = toPrompt(messages, { tools: activeTools, toolChoice });
+    if (activeTools.length === 0) {
+      yield* this.#run(prompt, reasoningEffort, signal);
+      return;
+    }
+    // The model sometimes refuses to use its tools, pretends it already
+    // did, or announces the next step ("I'll read X.") without calling the
+    // tool. Such replies are retried with a note explaining what was wrong.
+    const newTurn = messages.at(-1)?.role === "user";
+    yield* retryFailedReplies(
+      (previous) => {
+        const retryPrompt = previous ? `${prompt}\n\n${retryNudge(previous.reason, previous.text, TOOL_CALL_TAG)}` : prompt;
+        return emulateToolCalls(this.#run(retryPrompt, reasoningEffort, signal), activeTools);
+      },
+      {
+        maxAttempts: MAX_ATTEMPTS,
+        check: (text) => classifyToollessReply(text, newTurn),
+        onRetry: (reason, text, next) =>
+          console.error(`${this.id}: tool-less reply (${reason}), retrying ${next}/${MAX_ATTEMPTS}: ${JSON.stringify(text.slice(0, 120))}`),
+      },
+    );
   }
 
   /** Serializes requests: a simple FIFO mutex. */
@@ -159,13 +168,21 @@ export class WebChatProvider implements Provider {
     const tooLong = () => contextLengthExceeded(`the prompt (${prompt.length} characters) is too long for ${name}.`);
     let session: Session | undefined;
     let uploadDir: string | undefined;
+    let stopWatching = () => {};
     const closeSession = () => session?.close();
-    signal.addEventListener("abort", closeSession, { once: true });
+    // A cancelled request must stop now: close its page (instead of keeping
+    // it for reuse) so whatever it's waiting on fails at once.
+    const discardSession = () => session?.close({ discard: true });
+    signal.addEventListener("abort", discardSession, { once: true });
     try {
       session = await this.browser.newSession(this.site.profile ? { profile: profileDir(this.id) } : {});
       const { page } = session;
       const events = new EventQueue<TapEvent>();
       await tapResponseStreams(page, this.site.streamUrl, (e) => events.push(e));
+      // If the window is closed or the browser dies, stop waiting at once.
+      const onClose = () => events.push({ kind: "error", message: "the browser window was closed" });
+      page.once("close", onClose);
+      stopWatching = () => page.off("close", onClose);
 
       await page.goto(this.#url, { waitUntil: "domcontentloaded", timeout: this.#timeouts.ready });
       const composer = page.locator(selectors.composer);
@@ -229,7 +246,8 @@ export class WebChatProvider implements Provider {
       if (signal.aborted) return;
       throw err;
     } finally {
-      signal.removeEventListener("abort", closeSession);
+      stopWatching();
+      signal.removeEventListener("abort", discardSession);
       await closeSession();
       if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
     }
