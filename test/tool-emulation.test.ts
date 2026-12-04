@@ -26,6 +26,21 @@ describe("emulateToolCalls", () => {
     assert.deepEqual(events.at(-1), { type: "finish", reason: "tool_calls" });
   });
 
+  it("passes reasoning through untouched", async () => {
+    async function* source(): AsyncGenerator<ProviderEvent> {
+      yield { type: "reasoning", text: "Thinking about ```tool_call blocks." };
+      yield { type: "text", text: "Hi." };
+      yield { type: "finish", reason: "stop" };
+    }
+    const out: ProviderEvent[] = [];
+    for await (const e of emulateToolCalls(source(), tools)) out.push(e);
+    assert.deepEqual(out, [
+      { type: "reasoning", text: "Thinking about ```tool_call blocks." },
+      { type: "text", text: "Hi." },
+      { type: "finish", reason: "stop" },
+    ]);
+  });
+
   it("keeps the provider's finish reason when no tool is called", async () => {
     const events = await collect(["Just text."]);
     assert.deepEqual(events, [{ type: "text", text: "Just text." }, { type: "finish", reason: "stop" }]);

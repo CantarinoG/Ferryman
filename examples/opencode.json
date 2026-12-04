@@ -8,6 +8,25 @@
         "baseURL": "http://127.0.0.1:8642/v1"
       },
       "models": {
+        "qwen": {
+          "name": "Qwen4-Max Thinking (web, signed in, max ~200k tokens)",
+          "limit": {
+            "context": 200000,
+            "output": 16000
+          },
+          "reasoning": true,
+          "variants": {
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            }
+          }
+        },
         "chatgpt": {
           "name": "ChatGPT (web, logged out, max ~20k tokens)",
           "limit": {

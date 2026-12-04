@@ -9,28 +9,50 @@ Ferryman is a bridge that drives LLM **web chat interfaces** through a real brow
 
 ## Status
 
-🚧 Early development. Working today: **ChatGPT** (logged out) with streaming and
-**tool calling**, so OpenCode can read and edit files and run commands through it,
-plus an `echo` test model.
+🚧 Early development. Working today: **Qwen** (Qwen4-Max with thinking, signed
+in) and **ChatGPT** (logged out), with streaming and **tool calling**, so
+OpenCode can read and edit files and run commands through them, plus an `echo`
+test model.
 
 ## Models
 
 | Model     | Backend                                  | Notes |
 | --------- | ---------------------------------------- | ----- |
+| `qwen`    | [chat.qwen.ai](https://chat.qwen.ai), signed in ([setup](#signing-in-qwen)) | **Qwen4-Max** in Thinking mode. Streams Markdown. Long prompts are sent as a `.txt` attachment; it handled **260k+ tokens** in testing (configured as 200k). |
 | `chatgpt` | [chatgpt.com](https://chatgpt.com), logged out | Whatever model ChatGPT serves anonymous users. Streams Markdown. Context of **~24k tokens** (configured as 20k for safety). |
 | `echo`    | built in                                 | Replies with your last message; for testing. |
 
-How `chatgpt` works: each request opens a fresh, private browser session on
-chatgpt.com, sends the conversation as a single message and streams the reply
-back by reading the page's own response stream (so you get real Markdown, not
-scraped page text).
+How it works: each request opens a new chat on the site, sends the
+conversation as a single message (or, for Qwen, as an attached `.txt` file when
+it's too long for the message box) and streams the reply back by reading the
+page's own response stream (so you get real Markdown, not scraped page text).
+ChatGPT runs in a fresh, private, logged-out session every time; Qwen runs in
+your saved, signed-in profile.
+
+### Signing in (Qwen)
+
+Qwen needs a free chat.qwen.ai account. Sign in once, with Ferryman **not**
+running (a profile can only be open in one browser at a time):
+
+```sh
+npm start -- login qwen
+```
+
+A browser window opens on chat.qwen.ai: sign in, then close the window. The
+login is saved in `profiles/qwen` in the Ferryman folder (git-ignored; set
+`FERRYMAN_PROFILES` to keep profiles elsewhere). If the login expires, Ferryman
+returns an error asking you to run the command again.
 
 Limitations:
 
 - One request at a time; others wait in line.
-- Each request starts a new ChatGPT conversation: the whole history is sent
+- Each request starts a new conversation on the site: the whole history is sent
   every time (the same way the OpenAI API works), which adds a few seconds of
   overhead per request.
+- Qwen: every request appears as a new chat in your chat.qwen.ai history.
+  Its thinking is passed on as `reasoning_content`, which OpenCode shows as
+  the model's thinking; note that it's Qwen's summary of its thinking, not
+  the raw chain of thought.
 - Anonymous ChatGPT has a context window of roughly 24k tokens, for the whole
   conversation, not just one message. A prompt that's too long is rejected and
   Ferryman returns an OpenAI-style `400 context_length_exceeded` error. Ferryman
@@ -43,7 +65,7 @@ Limitations:
 
 ### Tool calling
 
-chatgpt.com has no tool calling of its own, so Ferryman emulates it:
+The chat sites have no tool calling of their own, so Ferryman emulates it:
 
 1. The tools a client sends (OpenAI JSON Schemas) are described in the prompt as
    compact signatures, together with a calling convention: the model replies
@@ -107,7 +129,9 @@ curl http://127.0.0.1:8642/v1/chat/completions \
 | `--headed`     | `FERRYMAN_HEADED=1`  | headless    |
 
 The browser runs headless and only starts when a model that needs it is used;
-`--headed` shows its window, which is handy for debugging.
+`--headed` shows its window, which is handy for debugging. Set
+`FERRYMAN_DEBUG=1` to also log each step of a request (page loaded, model
+picked, file attached, reply started, …) with timestamps.
 
 Run `npm start -- --help` for the full list.
 
@@ -126,6 +150,16 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "name": "Ferryman",
       "options": { "baseURL": "http://127.0.0.1:8642/v1" },
       "models": {
+        "qwen": {
+          "name": "Qwen4-Max Thinking (web, signed in, max ~200k tokens)",
+          "limit": { "context": 200000, "output": 16000 },
+          "reasoning": true,
+          "variants": {
+            "low": { "reasoningEffort": "low" },
+            "medium": { "reasoningEffort": "medium" },
+            "high": { "reasoningEffort": "high" }
+          }
+        },
         "chatgpt": {
           "name": "ChatGPT (web, logged out, max ~20k tokens)",
           "limit": { "context": 20000, "output": 8000 }
@@ -140,13 +174,18 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
 Then, with Ferryman running:
 
 ```sh
-opencode run -m ferryman/chatgpt "hello"
+opencode run -m ferryman/qwen "hello"
 ```
 
-or pick **Ferryman → ChatGPT (web, logged out, …)** with `/models` inside OpenCode.
+or pick a **Ferryman** model with `/models` inside OpenCode.
 
 The `limit.context` value tells OpenCode how big the model's context is, so it
-can compact long conversations before they exceed what chatgpt.com accepts.
+can compact long conversations before they exceed what the site accepts.
+
+The `variants` make OpenCode's effort setting work for Qwen: OpenCode sends
+`reasoning_effort` and Ferryman picks chat.qwen.ai's mode to match:
+**low → Fast**, **medium → Auto**, **high → Thinking** (Thinking when no effort
+is chosen). On the command line, pick one with `-m ferryman/qwen#low`.
 
 > **`Model unavailable: ferryman/echo`?** OpenCode runs a background service that
 > caches its config. After editing `opencode.json`, run `opencode service restart`.

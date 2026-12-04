@@ -67,11 +67,37 @@ document.addEventListener(${JSON.stringify(eventName)}, (e) => {
  *
  * Requires a Camoufox browser launched with `main_world_eval: true`.
  */
+/** Taps already installed, per page and URL pattern, with the current listener. */
+const installed = new WeakMap<Page, Map<string, { onEvent: (event: TapEvent) => void }>>();
+
 export async function tapResponseStreams(page: Page, urlPattern: RegExp, onEvent: (event: TapEvent) => void): Promise<void> {
+  // A page reused for another request keeps its scripts: switch the listener
+  // instead of stacking a second tap.
+  const key = `${urlPattern.source}/${urlPattern.flags}`;
+  let taps = installed.get(page);
+  if (!taps) installed.set(page, (taps = new Map()));
+  const existing = taps.get(key);
+  if (existing) {
+    existing.onEvent = onEvent;
+    return;
+  }
+  const tap = { onEvent };
+  taps.set(key, tap);
+  onEvent = (event) => tap.onEvent(event);
+
   const id = randomBytes(6).toString("hex");
   const eventName = `ferryman-${id}`;
   const binding = `__ferryman_${id}`;
 
+  try {
+    await install(page, urlPattern, eventName, binding, onEvent);
+  } catch (err) {
+    taps.delete(key);
+    throw err;
+  }
+}
+
+async function install(page: Page, urlPattern: RegExp, eventName: string, binding: string, onEvent: (event: TapEvent) => void): Promise<void> {
   await page.exposeBinding(binding, (_source, detail: unknown) => {
     try {
       onEvent(JSON.parse(String(detail)) as TapEvent);

@@ -87,4 +87,29 @@ describe("tapResponseStreams (real browser)", { skip: !installed && "Camoufox no
       await close();
     }
   });
+
+  it("reuses its tap when a page is tapped again, so each line arrives once", async () => {
+    const { page, close } = await manager.newSession();
+    try {
+      const first: TapEvent[] = [];
+      const second: TapEvent[] = [];
+      const pattern = /\/api\/conversation(\?|$)/;
+      await tapResponseStreams(page, pattern, (e) => first.push(e));
+      await tapResponseStreams(page, pattern, (e) => second.push(e));
+      await page.goto(url);
+      const done = page.evaluate("mw:window.run()");
+      const until = async (pred: () => boolean) => {
+        while (!pred()) await new Promise((r) => setTimeout(r, 50));
+      };
+      await until(() => second.filter((e) => e.kind === "line").length + first.filter((e) => e.kind === "line").length >= 2);
+      releaseLast();
+      await done;
+      await until(() => second.some((e) => e.kind === "close") || first.some((e) => e.kind === "close"));
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(first.length, 0, "the old listener is replaced");
+      assert.deepEqual(second.map((e) => (e.kind === "line" ? e.line : e.kind)), ["open", '{"n":1}', '{"n":2}', '{"n":3}', "close"]);
+    } finally {
+      await close();
+    }
+  });
 });

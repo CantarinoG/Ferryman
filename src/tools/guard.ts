@@ -92,6 +92,11 @@ export async function* retryFailedReplies(
         yield event;
         continue;
       }
+      // Thinking isn't checked, so it streams right away instead of being held.
+      if (event.type === "reasoning") {
+        yield event;
+        continue;
+      }
       held.push(event);
       if (event.type === "text") text += event.text;
       if (event.type === "tool_call" || text.length > GUARD_WINDOW) {

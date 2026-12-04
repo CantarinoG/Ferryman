@@ -43,6 +43,8 @@ export interface ChatCompletionRequest {
   stream_options?: { include_usage?: boolean };
   tools?: ToolDefinition[];
   tool_choice?: unknown;
+  /** "low" | "medium" | "high" etc.; sent by clients such as OpenCode for effort variants. */
+  reasoning_effort?: unknown;
   temperature?: number;
   max_tokens?: number;
   max_completion_tokens?: number;
@@ -64,7 +66,7 @@ export interface ChatCompletion {
   model: string;
   choices: Array<{
     index: number;
-    message: { role: "assistant"; content: string | null; tool_calls?: ToolCall[] };
+    message: { role: "assistant"; content: string | null; reasoning_content?: string; tool_calls?: ToolCall[] };
     finish_reason: FinishReason;
   }>;
   usage: Usage;
@@ -77,7 +79,7 @@ export interface ChatCompletionChunk {
   model: string;
   choices: Array<{
     index: number;
-    delta: { role?: "assistant"; content?: string; tool_calls?: Array<Partial<ToolCall> & { index: number }> };
+    delta: { role?: "assistant"; content?: string; reasoning_content?: string; tool_calls?: Array<Partial<ToolCall> & { index: number }> };
     finish_reason: FinishReason | null;
   }>;
   usage?: Usage | null;

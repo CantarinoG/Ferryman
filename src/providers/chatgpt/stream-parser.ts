@@ -21,15 +21,11 @@
  * reply completes.
  */
 
+import { INPUT_TOO_LARGE, type ParseResult, type StreamParser } from "../web-chat.js";
 import { unescapeMarkdown } from "./unescape.js";
 
-export type ParseResult =
-  | { type: "text"; text: string }
-  | { type: "done" }
-  | { type: "error"; message: string; code?: string };
-
 /** Normalized code for "chatgpt.com rejected the prompt for being too long". */
-export const INPUT_TOO_LARGE = "input_too_large";
+export { INPUT_TOO_LARGE, type ParseResult } from "../web-chat.js";
 const TOO_LARGE_CODES = new Set([INPUT_TOO_LARGE, "message_length_exceeds_limit"]);
 
 interface ContentLine {
@@ -48,7 +44,7 @@ const commonPrefixLength = (a: string, b: string) => {
   return i;
 };
 
-export class ChatGPTStreamParser {
+export class ChatGPTStreamParser implements StreamParser {
   #messageId: string | null = null;
   /** Reply text exactly as chatgpt.com sent it. */
   #raw = "";

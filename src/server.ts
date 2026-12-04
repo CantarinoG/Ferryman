@@ -87,12 +87,15 @@ export function createApp(registry: ProviderRegistry): Hono {
 
     const abort = new AbortController();
     c.req.raw.signal.addEventListener("abort", () => abort.abort(), { once: true });
+    // The client may already be gone: "abort" won't fire again for that.
+    if (c.req.raw.signal.aborted) abort.abort();
     const events = provider
       .chat({
         model: req.model,
         messages: req.messages,
         ...(req.tools ? { tools: req.tools } : {}),
         toolChoice: parseToolChoice(req.tool_choice),
+        ...(typeof req.reasoning_effort === "string" ? { reasoningEffort: req.reasoning_effort } : {}),
         signal: abort.signal,
       })
       [Symbol.asyncIterator]();
@@ -105,6 +108,16 @@ export function createApp(registry: ProviderRegistry): Hono {
     } catch (err) {
       const { status, body } = providerFailure(provider.id, err);
       return c.json(body, status);
+    }
+    // Stops the provider (running its cleanup, e.g. freeing the site for the
+    // next request). Not awaited: it can't finish while the provider is busy.
+    const stop = () => void events.return?.(undefined)?.catch(() => {});
+    const providerId = provider.id;
+    // The client left before any output: nobody to answer. (Writing to its
+    // closed stream would wait forever and keep the provider busy.)
+    if (abort.signal.aborted) {
+      stop();
+      return c.body(null, 499 as never);
     }
     async function* rest(): AsyncGenerator<ProviderEvent> {
       if (first.done) return;
@@ -120,11 +133,13 @@ export function createApp(registry: ProviderRegistry): Hono {
 
     if (!req.stream) {
       let content = "";
+      let reasoning = "";
       const toolCalls: ToolCall[] = [];
       let finish: FinishReason = "stop";
       try {
         for await (const event of rest()) {
           if (event.type === "text") content += event.text;
+          else if (event.type === "reasoning") reasoning += event.text;
           else if (event.type === "tool_call") toolCalls.push(toToolCall(event));
           else finish = event.reason;
         }
@@ -143,6 +158,7 @@ export function createApp(registry: ProviderRegistry): Hono {
             message: {
               role: "assistant",
               content: toolCalls.length > 0 && !content ? null : content,
+              ...(reasoning ? { reasoning_content: reasoning } : {}),
               ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
             },
             finish_reason: toolCalls.length > 0 ? "tool_calls" : finish,
@@ -154,7 +170,18 @@ export function createApp(registry: ProviderRegistry): Hono {
     }
 
     return streamSSE(c, async (stream) => {
-      stream.onAbort(() => abort.abort());
+      stream.onAbort(() => {
+        abort.abort();
+        stop();
+      });
+      try {
+        await streamReply(stream);
+      } finally {
+        stop();
+      }
+    });
+
+    async function streamReply(stream: Parameters<Parameters<typeof streamSSE>[1]>[0]): Promise<void> {
       const chunk = (delta: ChatCompletionChunk["choices"][number]["delta"], finish: FinishReason | null = null): ChatCompletionChunk => ({
         id,
         object: "chat.completion.chunk",
@@ -171,7 +198,9 @@ export function createApp(registry: ProviderRegistry): Hono {
         await send(chunk({ role: "assistant", content: "" }));
         for await (const event of rest()) {
           if (abort.signal.aborted) return;
-          if (event.type === "text") {
+          if (event.type === "reasoning") {
+            await send(chunk({ reasoning_content: event.text }));
+          } else if (event.type === "text") {
             content += event.text;
             await send(chunk({ content: event.text }));
           } else if (event.type === "tool_call") {
@@ -186,10 +215,12 @@ export function createApp(registry: ProviderRegistry): Hono {
           await send({ ...chunk({}), choices: [], usage: usageFor(content) });
         }
       } catch (err) {
-        await send(providerFailure(provider.id, err).body);
+        if (abort.signal.aborted) return;
+        await send(providerFailure(providerId, err).body);
       }
+      if (abort.signal.aborted) return;
       await stream.writeSSE({ data: "[DONE]" });
-    });
+    }
   });
 
   app.notFound((c) => openAIError(c, 404, `Unknown route ${c.req.method} ${c.req.path}`, "invalid_request_error"));
