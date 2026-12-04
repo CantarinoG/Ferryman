@@ -87,6 +87,8 @@ export function createApp(registry: ProviderRegistry): Hono {
 
     const abort = new AbortController();
     c.req.raw.signal.addEventListener("abort", () => abort.abort(), { once: true });
+    // The client may already be gone: "abort" won't fire again for that.
+    if (c.req.raw.signal.aborted) abort.abort();
     const events = provider
       .chat({
         model: req.model,
@@ -106,6 +108,16 @@ export function createApp(registry: ProviderRegistry): Hono {
     } catch (err) {
       const { status, body } = providerFailure(provider.id, err);
       return c.json(body, status);
+    }
+    // Stops the provider (running its cleanup, e.g. freeing the site for the
+    // next request). Not awaited: it can't finish while the provider is busy.
+    const stop = () => void events.return?.(undefined)?.catch(() => {});
+    const providerId = provider.id;
+    // The client left before any output: nobody to answer. (Writing to its
+    // closed stream would wait forever and keep the provider busy.)
+    if (abort.signal.aborted) {
+      stop();
+      return c.body(null, 499 as never);
     }
     async function* rest(): AsyncGenerator<ProviderEvent> {
       if (first.done) return;
@@ -158,7 +170,18 @@ export function createApp(registry: ProviderRegistry): Hono {
     }
 
     return streamSSE(c, async (stream) => {
-      stream.onAbort(() => abort.abort());
+      stream.onAbort(() => {
+        abort.abort();
+        stop();
+      });
+      try {
+        await streamReply(stream);
+      } finally {
+        stop();
+      }
+    });
+
+    async function streamReply(stream: Parameters<Parameters<typeof streamSSE>[1]>[0]): Promise<void> {
       const chunk = (delta: ChatCompletionChunk["choices"][number]["delta"], finish: FinishReason | null = null): ChatCompletionChunk => ({
         id,
         object: "chat.completion.chunk",
@@ -192,10 +215,12 @@ export function createApp(registry: ProviderRegistry): Hono {
           await send({ ...chunk({}), choices: [], usage: usageFor(content) });
         }
       } catch (err) {
-        await send(providerFailure(provider.id, err).body);
+        if (abort.signal.aborted) return;
+        await send(providerFailure(providerId, err).body);
       }
+      if (abort.signal.aborted) return;
       await stream.writeSSE({ data: "[DONE]" });
-    });
+    }
   });
 
   app.notFound((c) => openAIError(c, 404, `Unknown route ${c.req.method} ${c.req.path}`, "invalid_request_error"));

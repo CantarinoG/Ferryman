@@ -258,3 +258,42 @@ describe("reasoning effort", () => {
     assert.deepEqual(seen, ["high", undefined, undefined], "only string values are passed on");
   });
 });
+
+describe("cancelled requests", () => {
+  for (const stream of [true, false]) {
+    it(`shuts the provider down even if it emits after the client left (stream: ${stream})`, async () => {
+      let finished = false;
+      let started!: () => void;
+      const running = new Promise<void>((resolve) => (started = resolve));
+      const late: Provider = {
+        id: "late",
+        models: () => [{ id: "late", ownedBy: "test" }],
+        async *chat({ signal }) {
+          started();
+          try {
+            if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+            yield { type: "text", text: "too late" };
+            yield { type: "finish", reason: "stop" };
+          } finally {
+            finished = true;
+          }
+        },
+      };
+      const lateApp = createApp(new ProviderRegistry().register(late));
+      const client = new AbortController();
+      const pending = Promise.resolve(
+        lateApp.request("/v1/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "late", stream, messages: [{ role: "user", content: "x" }] }),
+          signal: client.signal,
+        }),
+      ).catch(() => null);
+      await running;
+      client.abort();
+      await pending;
+      for (let i = 0; i < 50 && !finished; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(finished, true, "the provider's generator was closed");
+    });
+  }
+});
