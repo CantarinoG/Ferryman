@@ -1,4 +1,5 @@
 import type { ChatMessage, FinishReason, ToolDefinition } from "../openai/types.js";
+import type { ToolChoice } from "../tools/protocol.js";
 
 export interface ModelInfo {
   /** Model id as exposed to clients, e.g. "echo" or "chatgpt/gpt-5". */
@@ -11,6 +12,9 @@ export interface ProviderRequest {
   model: string;
   messages: ChatMessage[];
   tools?: ToolDefinition[];
+  toolChoice?: ToolChoice;
+  /** How hard the model should think, as the client asked (e.g. "low", "medium", "high"). */
+  reasoningEffort?: string;
   /** Fires when the client disconnects; providers should stop work promptly. */
   signal: AbortSignal;
 }
@@ -18,6 +22,10 @@ export interface ProviderRequest {
 /** Events a provider emits while producing a reply. */
 export type ProviderEvent =
   | { type: "text"; text: string }
+  /** The model's thinking, shown to clients as `reasoning_content`. */
+  | { type: "reasoning"; text: string }
+  /** A complete tool call; `arguments` is a JSON-encoded object. */
+  | { type: "tool_call"; id: string; name: string; arguments: string }
   | { type: "finish"; reason: FinishReason };
 
 /**

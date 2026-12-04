@@ -4,9 +4,39 @@
     "ferryman": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Ferryman",
-      "options": { "baseURL": "http://127.0.0.1:8642/v1" },
+      "options": {
+        "baseURL": "http://127.0.0.1:8642/v1"
+      },
       "models": {
-        "echo": { "name": "Echo (test)" }
+        "qwen": {
+          "name": "Qwen4-Max (web, signed in, ~1M tokens)",
+          "limit": {
+            "context": 1000000,
+            "output": 16000
+          },
+          "reasoning": true,
+          "variants": {
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            }
+          }
+        },
+        "chatgpt": {
+          "name": "ChatGPT (web, logged out, max ~20k tokens)",
+          "limit": {
+            "context": 20000,
+            "output": 8000
+          }
+        },
+        "echo": {
+          "name": "Echo (test)"
+        }
       }
     }
   }

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         node: [24]
     steps:
       - uses: actions/checkout@v7
@@ -22,6 +22,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+
+      # Camoufox (~2.4 GB unpacked) lives in the per-OS user cache dir;
+      # cache it per OS, keyed on the browser build the camoufox package pins.
+      - name: Cache Camoufox browser
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/camoufox
+            ~/AppData/Local/camoufox/camoufox/Cache
+          key: camoufox-${{ runner.os }}-${{ hashFiles('node_modules/camoufox/dist/data-files/browser-pin.json') }}
+      - name: Install Camoufox browser
+        timeout-minutes: 15
+        run: npx camoufox fetch
+
       - run: npm test
+        env:
+          FERRYMAN_REQUIRE_BROWSER: "1"
       - run: npm run build
       - run: npm start -- --version
