@@ -9,11 +9,14 @@ Ferryman is a bridge that drives LLM **web chat interfaces** through a real brow
 
 ## Status
 
-🚧 Early development. Working today: **Qwen** (Qwen4-Max, signed in, ~1M-token
-prompts, thinking and effort levels) and **ChatGPT** (logged out), with
-streaming and **tool calling**, so OpenCode can read and edit files and run
-commands through them, plus an `echo` test model. Qwen is the one to use for
-real work.
+🚧 Early development. Two sites are supported for now:
+
+- **Qwen** (chat.qwen.ai): Qwen4-Max, signed in, ~1M-token prompts, thinking
+  and effort levels. The one to use for real work.
+- **ChatGPT** (chatgpt.com): logged out, ~24k-token context. Needs no account.
+
+Both stream their replies and support **tool calling**, so OpenCode can read and
+edit files and run commands through them. There's also an `echo` test model.
 
 ## Models
 
@@ -147,7 +150,18 @@ Run `npm start -- --help` for the full list.
 
 Add a `ferryman` provider to your OpenCode config — either the global one
 (`~/.config/opencode/opencode.json`; on Windows `%USERPROFILE%\.config\opencode\opencode.json`)
-or an `opencode.json` in your project. See [`examples/opencode.json`](examples/opencode.json):
+or an `opencode.json` in your project. Ready-to-copy configs are in
+[`examples/`](examples):
+
+| File | Models |
+| ---- | ------ |
+| [`opencode-qwen.json`](examples/opencode-qwen.json) | Qwen only |
+| [`opencode-chatgpt.json`](examples/opencode-chatgpt.json) | ChatGPT only |
+| [`opencode.json`](examples/opencode.json) | Qwen, ChatGPT and `echo` |
+
+### Example: Qwen
+
+Sign in first ([how](#signing-in-qwen)), then:
 
 ```json
 {
@@ -167,25 +181,51 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
             "medium": { "reasoningEffort": "medium" },
             "high": { "reasoningEffort": "high" }
           }
-        },
-        "chatgpt": {
-          "name": "ChatGPT (web, logged out, max ~20k tokens)",
-          "limit": { "context": 20000, "output": 8000 }
-        },
-        "echo": { "name": "Echo (test)" }
+        }
       }
     }
   }
 }
 ```
 
-Then, with Ferryman running:
+With Ferryman running:
 
 ```sh
 opencode run -m ferryman/qwen "hello"
 ```
 
-or pick a **Ferryman** model with `/models` inside OpenCode.
+### Example: ChatGPT
+
+No account needed:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "ferryman": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ferryman",
+      "options": { "baseURL": "http://127.0.0.1:8642/v1" },
+      "models": {
+        "chatgpt": {
+          "name": "ChatGPT (web, logged out, max ~20k tokens)",
+          "limit": { "context": 20000, "output": 8000 }
+        }
+      }
+    }
+  }
+}
+```
+
+With Ferryman running:
+
+```sh
+opencode run -m ferryman/chatgpt "hello"
+```
+
+To have both, put both entries under `models` (as in
+[`examples/opencode.json`](examples/opencode.json)). Inside OpenCode, pick a
+**Ferryman** model with `/models`.
 
 The `limit.context` value tells OpenCode how big the model's context is, so it
 can compact long conversations before they exceed what the site accepts.

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "ferryman": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ferryman",
+      "options": {
+        "baseURL": "http://127.0.0.1:8642/v1"
+      },
+      "models": {
+        "qwen": {
+          "name": "Qwen4-Max (web, signed in, ~1M tokens)",
+          "limit": {
+            "context": 1000000,
+            "output": 16000
+          },
+          "reasoning": true,
+          "variants": {
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            }
+          }
+        }
+      }
+    }
+  }
+}
