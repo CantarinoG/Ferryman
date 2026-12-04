@@ -18,7 +18,7 @@ test model.
 
 | Model     | Backend                                  | Notes |
 | --------- | ---------------------------------------- | ----- |
-| `qwen`    | [chat.qwen.ai](https://chat.qwen.ai), signed in ([setup](#signing-in-qwen)) | **Qwen4-Max** in Thinking mode. Streams Markdown. Long prompts are sent as a `.txt` attachment; it handled **260k+ tokens** in testing (configured as 200k). |
+| `qwen`    | [chat.qwen.ai](https://chat.qwen.ai), signed in ([setup](#signing-in-qwen)) | **Qwen4-Max** in Thinking mode. Streams Markdown. Long prompts are sent as a `.txt` attachment; it answered prompts of up to ~1M tokens in testing (configured as 1M; very long ones may be read by retrieval rather than in full). |
 | `chatgpt` | [chatgpt.com](https://chatgpt.com), logged out | Whatever model ChatGPT serves anonymous users. Streams Markdown. Context of **~24k tokens** (configured as 20k for safety). |
 | `echo`    | built in                                 | Replies with your last message; for testing. |
 
@@ -151,8 +151,8 @@ or an `opencode.json` in your project. See [`examples/opencode.json`](examples/o
       "options": { "baseURL": "http://127.0.0.1:8642/v1" },
       "models": {
         "qwen": {
-          "name": "Qwen4-Max Thinking (web, signed in, max ~200k tokens)",
-          "limit": { "context": 200000, "output": 16000 },
+          "name": "Qwen4-Max (web, signed in, ~1M tokens)",
+          "limit": { "context": 1000000, "output": 16000 },
           "reasoning": true,
           "variants": {
             "low": { "reasoningEffort": "low" },

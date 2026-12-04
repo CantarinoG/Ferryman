@@ -9,9 +9,9 @@
       },
       "models": {
         "qwen": {
-          "name": "Qwen4-Max Thinking (web, signed in, max ~200k tokens)",
+          "name": "Qwen4-Max (web, signed in, ~1M tokens)",
           "limit": {
-            "context": 200000,
+            "context": 1000000,
             "output": 16000
           },
           "reasoning": true,
