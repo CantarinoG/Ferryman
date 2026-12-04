@@ -41,6 +41,9 @@ async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: stri
   if (await page.getByRole("button", { name: /^log in$/i }).first().isVisible().catch(() => false)) {
     throw new Error(NOT_LOGGED_IN);
   }
+  // The page keeps loading after the message box shows, and once it's done it
+  // resets the model to the default; let it settle before picking anything.
+  await page.waitForTimeout(5_000);
   // Picking a mode switches the model back to the site's default, so pick the
   // mode first and the model second, then check that both stuck.
   const mode = qwenMode(reasoningEffort);
@@ -58,21 +61,25 @@ async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: stri
 /**
  * Attaches a file like a person would: "+" → "Upload attachment" → file dialog.
  * The menu animates open, and a click during the animation can miss, so wait
- * for the item and retry a few times.
+ * for the item and retry a few times. The first click in a fresh page usually
+ * opens no dialog at all (the upload code loads first, and by then the
+ * browser no longer counts it as a click), so the first try gives up quickly.
  */
 async function attach(page: Page, file: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
+      // Firefox won't open a file dialog for a window in the background.
+      await page.bringToFront().catch(() => {});
       await page.locator(".mode-select-open").first().click({ timeout: 10_000 });
       const item = page.getByText("Upload attachment", { exact: false }).first();
       await item.waitFor({ state: "visible", timeout: 10_000 });
       await page.waitForTimeout(500);
-      const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), item.click({ timeout: 10_000 })]);
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: attempt === 1 ? 3_000 : 10_000 }), item.click({ timeout: 10_000 })]);
       await chooser.setFiles(file);
       break;
     } catch (err) {
       await page.keyboard.press("Escape").catch(() => {});
-      if (attempt >= 3) throw new Error(`Couldn't attach the conversation file on chat.qwen.ai: ${(err as Error).message.split("\n")[0]}`);
+      if (attempt >= 4) throw new Error(`Couldn't attach the conversation file on chat.qwen.ai: ${(err as Error).message.split("\n")[0]}`);
       await page.waitForTimeout(1000);
     }
   }
