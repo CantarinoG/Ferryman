@@ -20,6 +20,8 @@ Options:
       --headed        Show the browser window   (env FERRYMAN_HEADED=1, default headless)
   -v, --version       Print version and exit
   -h, --help          Show this help and exit
+
+Set FERRYMAN_DEBUG=1 to log each step of a request with timestamps.
 `;
 
 export class ConfigError extends Error {}

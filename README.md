@@ -129,7 +129,9 @@ curl http://127.0.0.1:8642/v1/chat/completions \
 | `--headed`     | `FERRYMAN_HEADED=1`  | headless    |
 
 The browser runs headless and only starts when a model that needs it is used;
-`--headed` shows its window, which is handy for debugging.
+`--headed` shows its window, which is handy for debugging. Set
+`FERRYMAN_DEBUG=1` to also log each step of a request (page loaded, model
+picked, file attached, reply started, …) with timestamps.
 
 Run `npm start -- --help` for the full list.
 

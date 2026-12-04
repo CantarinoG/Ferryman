@@ -8,6 +8,7 @@ import { toPrompt } from "../prompt/transcript.js";
 import { emulateToolCalls } from "../tools/emulate.js";
 import { classifyToollessReply, retryFailedReplies, retryNudge } from "../tools/guard.js";
 import { TOOL_CALL_TAG } from "../tools/protocol.js";
+import { debug } from "../util/debug.js";
 import { EventQueue, TimeoutError } from "../util/event-queue.js";
 import { contextLengthExceeded } from "./errors.js";
 import type { ModelInfo, Provider, ProviderEvent, ProviderRequest } from "./types.js";
@@ -172,8 +173,14 @@ export class WebChatProvider implements Provider {
     const closeSession = () => session?.close();
     // A cancelled request must stop now: close its page (instead of keeping
     // it for reuse) so whatever it's waiting on fails at once.
-    const discardSession = () => session?.close({ discard: true });
+    const discardSession = async () => {
+      log("cancelled: closing its page");
+      await session?.close({ discard: true });
+      log("cancelled: page closed");
+    };
     signal.addEventListener("abort", discardSession, { once: true });
+    const log = (message: string) => debug(this.id, message);
+    log(`request: ${prompt.length} chars, effort ${reasoningEffort ?? "default"}`);
     try {
       session = await this.browser.newSession(this.site.profile ? { profile: profileDir(this.id) } : {});
       const { page } = session;
@@ -184,14 +191,18 @@ export class WebChatProvider implements Provider {
       page.once("close", onClose);
       stopWatching = () => page.off("close", onClose);
 
+      log("browser page ready, loading site");
       await page.goto(this.#url, { waitUntil: "domcontentloaded", timeout: this.#timeouts.ready });
+      log("site loaded, waiting for message box");
       const composer = page.locator(selectors.composer);
       try {
         await composer.waitFor({ state: "visible", timeout: this.#timeouts.ready });
       } catch {
         throw new Error(`${name} didn't show its message box (page title: "${await page.title().catch(() => "?")}"). It may be blocking the browser or have changed its layout.`);
       }
+      log("message box visible");
       await this.site.prepare?.(page, { reasoningEffort });
+      log("prepared");
       const upload = this.site.upload;
       if (upload && prompt.length > upload.maxTyped) {
         // Too long for the message box: send it as a file.
@@ -199,12 +210,15 @@ export class WebChatProvider implements Provider {
         const file = join(uploadDir, "conversation.txt");
         await writeFile(file, prompt);
         await upload.attach(page, file);
+        log("file attached");
         await composer.fill(upload.instruction);
       } else {
         await composer.fill(prompt);
       }
+      log("text filled, sending");
       const send = page.locator(selectors.send).first();
       await send.click({ timeout: this.#timeouts.start });
+      log("send clicked");
 
       // Wait for the reply stream to open. A click that lands before the page
       // has finished wiring up its handlers does nothing, so if nothing starts
@@ -231,6 +245,7 @@ export class WebChatProvider implements Provider {
         if (event.kind === "error") throw new Error(`Couldn't read ${name}'s reply: ${event.message}`);
       }
 
+      log("reply started");
       const parser = this.site.createParser();
       while (!parser.done) {
         const event = await events.take(this.#timeouts.idle, signal, `more of ${name}'s reply`);
@@ -239,11 +254,18 @@ export class WebChatProvider implements Provider {
         for (const result of results) {
           if (result.type === "text" || result.type === "reasoning") yield { type: result.type, text: result.text };
           else if (result.type === "error") throw result.code === INPUT_TOO_LARGE ? tooLong() : new Error(result.message);
-          else yield { type: "finish", reason: "stop" };
+          else {
+            log("reply finished");
+            yield { type: "finish", reason: "stop" };
+          }
         }
       }
     } catch (err) {
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        log(`stopped after cancel (${(err as Error).message.split("\n")[0]})`);
+        return;
+      }
+      log(`failed: ${(err as Error).message.split("\n")[0]}`);
       throw err;
     } finally {
       stopWatching();

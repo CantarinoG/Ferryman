@@ -1,5 +1,6 @@
 import type { Page } from "playwright-core";
 import type { BrowserManager } from "../../browser/manager.js";
+import { debug } from "../../util/debug.js";
 import { WebChatProvider, type WebChatOptions, type WebChatSite } from "../web-chat.js";
 import { QwenStreamParser } from "./stream-parser.js";
 
@@ -27,6 +28,7 @@ const NOT_LOGGED_IN =
 /** Opens a dropdown via `trigger` and picks `option`, unless it's already selected. */
 async function choose(page: Page, what: string, trigger: ReturnType<Page["locator"]>, option: string): Promise<void> {
   const current = (await trigger.innerText({ timeout: 10_000 }).catch(() => "")).trim();
+  debug("qwen", `${what} is "${current.split("\n")[0]}", want "${option}"`);
   if (current.split("\n")[0] === option) return;
   await trigger.click({ timeout: 10_000 });
   try {
@@ -35,6 +37,7 @@ async function choose(page: Page, what: string, trigger: ReturnType<Page["locato
     await page.keyboard.press("Escape").catch(() => {});
     throw new Error(`chat.qwen.ai doesn't offer the ${what} "${option}" (currently "${current}"). It may need a different account, or the page changed.`);
   }
+  debug("qwen", `${what} picked`);
 }
 
 async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: string | undefined }): Promise<void> {
@@ -44,6 +47,7 @@ async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: stri
   // The page keeps loading after the message box shows, and once it's done it
   // resets the model to the default; let it settle before picking anything.
   await page.waitForTimeout(5_000);
+  debug("qwen", "settled");
   // Picking a mode switches the model back to the site's default, so pick the
   // mode first and the model second, then check that both stuck.
   const mode = qwenMode(reasoningEffort);
@@ -68,16 +72,20 @@ async function prepare(page: Page, { reasoningEffort }: { reasoningEffort?: stri
 async function attach(page: Page, file: string): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
+      debug("qwen", `attach attempt ${attempt}: opening + menu`);
       // Firefox won't open a file dialog for a window in the background.
       await page.bringToFront().catch(() => {});
       await page.locator(".mode-select-open").first().click({ timeout: 10_000 });
       const item = page.getByText("Upload attachment", { exact: false }).first();
       await item.waitFor({ state: "visible", timeout: 10_000 });
+      debug("qwen", "menu open, choosing file");
       await page.waitForTimeout(500);
       const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: attempt === 1 ? 3_000 : 10_000 }), item.click({ timeout: 10_000 })]);
       await chooser.setFiles(file);
+      debug("qwen", "file chosen, waiting for it to appear");
       break;
     } catch (err) {
+      debug("qwen", `attach attempt ${attempt} failed: ${(err as Error).message.split("\n")[0]}`);
       await page.keyboard.press("Escape").catch(() => {});
       if (attempt >= 4) throw new Error(`Couldn't attach the conversation file on chat.qwen.ai: ${(err as Error).message.split("\n")[0]}`);
       await page.waitForTimeout(1000);
